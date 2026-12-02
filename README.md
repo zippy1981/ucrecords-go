@@ -8,7 +8,7 @@ It does only the read side. The Python pipeline in [union-county-records](https:
 
 ## Quick start
 
-Build the database with the Python pipeline first. Then, from that repository's root (where `data/` lives):
+Build the database with the Python pipeline first. The Python pipeline writes `data/ucrecords.sqlite` in its repository. `ucr` reads `~/.ucrecords/data/ucrecords.sqlite` by default (`%USERPROFILE%\.ucrecords\data\ucrecords.sqlite` on Windows), so copy the file there or pass `--db`:
 
 ```sh
 go install github.com/zippy1981/ucrecords-go/cmd/ucr@latest
@@ -44,7 +44,7 @@ Each `ask` result shows the government, body, date, page range, a score, the sou
 
 | Setting | Flag | Environment | Default |
 | --- | --- | --- | --- |
-| Database | `--db` | `UCR_DB` | `data/ucrecords.sqlite` |
+| Database | `--db` | `UCR_DB` | `$HOME/.ucrecords/data/ucrecords.sqlite` (Windows: `%USERPROFILE%\.ucrecords\data\ucrecords.sqlite`) |
 | Ollama server | `--ollama-url` | `UCR_OLLAMA_URL` | `http://127.0.0.1:11434` |
 | Embedding model | `--model` | `UCR_MODEL` | `nomic-embed-text:v1.5` |
 | `sources.yaml` | `--sources` | `UCR_SOURCES` | `sources.yaml` |

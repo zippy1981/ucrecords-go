@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"github.com/zippy1981/ucrecords-go/internal/governments"
@@ -26,13 +27,32 @@ var Version = "dev"
 // Defaults match the pinned values in union-county-records config.toml. Override them with
 // the environment variables or the flags.
 const (
-	defaultDB        = "data/ucrecords.sqlite"
+	dataDirName      = ".ucrecords"
 	defaultOllamaURL = "http://127.0.0.1:11434"
 	defaultModel     = "nomic-embed-text:v1.5"
 	defaultSources   = "sources.yaml"
 )
 
-const usageText = `ucr: read-only search and reports over the published ucrecords database
+// dbDefaultHelp describes where the database is looked for by default, on each platform.
+const dbDefaultHelp = `$HOME/.ucrecords/data/ucrecords.sqlite (on Windows: %USERPROFILE%\.ucrecords\data\ucrecords.sqlite)`
+
+// defaultDBPath is the database file used when neither --db nor UCR_DB is set:
+// <home>/.ucrecords/data/ucrecords.sqlite. On Windows the home is %USERPROFILE%.
+func defaultDBPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		// No home directory (for example in a container with no HOME): use a relative folder.
+		return filepath.Join(dataDirName, "data", "ucrecords.sqlite")
+	}
+	return filepath.Join(home, dataDirName, "data", "ucrecords.sqlite")
+}
+
+// usage returns the help text, with the platform-specific default database path filled in.
+func usage() string {
+	return fmt.Sprintf(usageTemplate, dbDefaultHelp)
+}
+
+const usageTemplate = `ucr: read-only search and reports over the published ucrecords database
 
 Usage:
   ucr search <query> [-g ID] [-l N] [--db PATH]
@@ -44,7 +64,7 @@ Usage:
   ucr version
 
 Environment (flags override these):
-  UCR_DB          database path                   (default data/ucrecords.sqlite)
+  UCR_DB          database file. Default: %s
   UCR_OLLAMA_URL  Ollama server for vector search (default http://127.0.0.1:11434)
   UCR_MODEL       embedding model                 (default nomic-embed-text:v1.5)
   UCR_SOURCES     sources.yaml path               (default sources.yaml)
@@ -52,10 +72,13 @@ Environment (flags override these):
 Exit codes: 0 success, 1 runtime error, 2 usage error.
 `
 
+// dbFlagHelp is the help text for --db.
+var dbFlagHelp = "database file; env UCR_DB. Default: " + dbDefaultHelp
+
 // Run executes one command and returns its exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usageText)
+		fmt.Fprint(stderr, usage())
 		return 2
 	}
 	var code int
@@ -72,10 +95,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "ucr", Version)
 		code = 0
 	case "help", "-h", "--help":
-		fmt.Fprint(stdout, usageText)
+		fmt.Fprint(stdout, usage())
 		code = 0
 	default:
-		fmt.Fprintf(stderr, "ucr: unknown command %q\n\n%s", args[0], usageText)
+		fmt.Fprintf(stderr, "ucr: unknown command %q\n\n%s", args[0], usage())
 		code = 2
 	}
 	return code
@@ -135,7 +158,7 @@ func terminalWidth() int {
 
 func runSearch(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("search", stderr)
-	dbPath := fs.String("db", envOr("UCR_DB", defaultDB), "database path")
+	dbPath := fs.String("db", envOr("UCR_DB", defaultDBPath()), dbFlagHelp)
 	var government string
 	fs.StringVar(&government, "g", "", "only documents from this government id")
 	fs.StringVar(&government, "government", "", "only documents from this government id")
@@ -183,7 +206,7 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 
 func runAsk(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("ask", stderr)
-	dbPath := fs.String("db", envOr("UCR_DB", defaultDB), "database path")
+	dbPath := fs.String("db", envOr("UCR_DB", defaultDBPath()), dbFlagHelp)
 	ollamaURL := fs.String("ollama-url", envOr("UCR_OLLAMA_URL", defaultOllamaURL),
 		"Ollama server for vector and hybrid search")
 	model := fs.String("model", envOr("UCR_MODEL", defaultModel), "embedding model name")
@@ -253,7 +276,7 @@ func runAsk(args []string, stdout, stderr io.Writer) int {
 
 func runReport(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("report", stderr)
-	dbPath := fs.String("db", envOr("UCR_DB", defaultDB), "database path")
+	dbPath := fs.String("db", envOr("UCR_DB", defaultDBPath()), dbFlagHelp)
 	var government string
 	fs.StringVar(&government, "g", "", "only this government id")
 	fs.StringVar(&government, "government", "", "only this government id")
