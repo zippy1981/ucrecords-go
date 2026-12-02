@@ -42,18 +42,26 @@ func Open(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// RequireTable returns an error unless the named table exists. The published database is
-// built by an older or newer pipeline in some checkouts, so each command checks what it reads.
+// RequireTable returns an error unless the named table or view exists.
 func RequireTable(db *sql.DB, name string) error {
 	var count int
 	err := db.QueryRow(
-		`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name,
+		`SELECT count(*) FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?`, name,
 	).Scan(&count)
 	if err != nil {
 		return err
 	}
 	if count == 0 {
-		return fmt.Errorf("the database has no %s table; rebuild it with `ucrecords serve`", name)
+		return fmt.Errorf("the database has no %s; rebuild it with `ucrecords serve`", name)
+	}
+	return nil
+}
+
+// RequireCurrentSchema returns an error for a database built before the integer-key schema. That
+// schema is the one this tool reads: it has the document_info view and integer chunk ids.
+func RequireCurrentSchema(db *sql.DB) error {
+	if err := RequireTable(db, "document_info"); err != nil {
+		return fmt.Errorf("the database is in an older schema (no document_info view); rebuild it with a current `ucrecords serve`")
 	}
 	return nil
 }

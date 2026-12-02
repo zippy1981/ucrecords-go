@@ -127,11 +127,11 @@ func TestTableAndCSVOutputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(csvText, "government_id,kind,meeting_date,posted_at,posted_minus_meeting_days,title,source_url\n") {
+	if !strings.HasPrefix(csvText, "government_id,kind,meeting_date,posted_at,posted_minus_meeting_days,meeting_type,title,meeting_id,source_url\n") {
 		t.Errorf("csv header wrong:\n%s", csvText)
 	}
-	// The agenda with no posted date has an empty lead-time cell, not "-".
-	if !strings.Contains(csvText, "agenda,2026-04-01,,,") {
+	// The agenda with no posted date has empty date and lead-time cells, not "-".
+	if !strings.Contains(csvText, "agenda,2026-04-01,,,Official,") {
 		t.Errorf("csv blank cells wrong:\n%s", csvText)
 	}
 }

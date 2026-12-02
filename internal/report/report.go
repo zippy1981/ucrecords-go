@@ -1,5 +1,6 @@
-// Package report lists documents with their meeting date and the date they were posted, as the
-// Python `ucrecords report meetings` does. It reads the published database and never writes.
+// Package report lists agendas and minutes with their meeting date and the date they were posted,
+// as the Python `ucrecords report meetings` does (union-county-records, refactor/integer-keys).
+// It reads the published database and never writes.
 //
 // posted_minus_meeting_days is negative when a document was posted before its meeting.
 package report
@@ -16,9 +17,16 @@ import (
 	"github.com/zippy1981/ucrecords-go/internal/jsonout"
 )
 
-// Columns are the output columns, in order. source_url is last and is left out of tables.
+// Columns are the output columns, in order. The table view leaves out meeting_id and source_url.
 var Columns = []string{
-	"government_id", "kind", "meeting_date", "posted_at", "posted_minus_meeting_days", "title", "source_url",
+	"government_id", "kind", "meeting_date", "posted_at", "posted_minus_meeting_days",
+	"meeting_type", "title", "meeting_id", "source_url",
+}
+
+// tableColumns are the columns of the plain-text table.
+var tableColumns = []string{
+	"government_id", "kind", "meeting_date", "posted_at", "posted_minus_meeting_days",
+	"meeting_type", "title",
 }
 
 // Row is one document in the report.
@@ -28,7 +36,9 @@ type Row struct {
 	MeetingDate            string `json:"meeting_date"`
 	PostedAt               string `json:"posted_at"`
 	PostedMinusMeetingDays *int64 `json:"posted_minus_meeting_days"`
+	MeetingType            string `json:"meeting_type"`
 	Title                  string `json:"title"`
+	MeetingID              string `json:"meeting_id"`
 	SourceURL              string `json:"source_url"`
 }
 
@@ -48,7 +58,7 @@ type Summary struct {
 	MedianPostedMinusMeetingDays *float64 `json:"median_posted_minus_meeting_days"`
 }
 
-// Meetings reads the report rows from an opened database.
+// Meetings reads the report rows from an opened database with the current schema.
 func Meetings(db *sql.DB, f Filter) ([]Row, error) {
 	if err := validDate(f.Since); err != nil {
 		return nil, fmt.Errorf("--since: %w", err)
@@ -56,39 +66,32 @@ func Meetings(db *sql.DB, f Filter) ([]Row, error) {
 	if err := validDate(f.Until); err != nil {
 		return nil, fmt.Errorf("--until: %w", err)
 	}
-	// Databases built before posted dates existed have no posted_at column.
-	for _, col := range []string{"posted_at"} {
-		ok, err := hasColumn(db, "documents", col)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, fmt.Errorf("the database has no %s column (it predates posted dates); rebuild it with `ucrecords serve`", col)
-		}
-	}
-	var (
-		clauses = []string{"1=1"}
-		args    []any
-	)
+	// Agendas and minutes only: an attachment is listed under its meeting, not as a document.
+	clauses := []string{"d.kind IN ('agenda', 'minutes')"}
+	var args []any
 	if f.Government != "" {
-		clauses = append(clauses, "government_id = ?")
+		clauses = append(clauses, "d.government_id = ?")
 		args = append(args, f.Government)
 	}
 	if f.Since != "" {
-		clauses = append(clauses, "meeting_date >= ?")
+		clauses = append(clauses, "d.meeting_date >= ?")
 		args = append(args, f.Since)
 	}
 	if f.Until != "" {
-		clauses = append(clauses, "meeting_date <= ?")
+		clauses = append(clauses, "d.meeting_date <= ?")
 		args = append(args, f.Until)
 	}
 	if f.MissingPosted {
-		clauses = append(clauses, "posted_at IS NULL")
+		clauses = append(clauses, "d.posted_at IS NULL")
 	}
-	query := `SELECT government_id, kind, meeting_date, posted_at, title, source_url,
-	                 CAST(julianday(substr(posted_at, 1, 10)) - julianday(meeting_date) AS INTEGER)
-	          FROM documents WHERE ` + strings.Join(clauses, " AND ") + `
-	          ORDER BY government_id, meeting_date, kind, source_url`
+	query := `SELECT d.government_id, d.kind, d.meeting_date, d.posted_at, m.meeting_type,
+	                 d.title, d.meeting_id, d.source_url,
+	                 CAST(julianday(substr(d.posted_at, 1, 10))
+	                      - julianday(d.meeting_date) AS INTEGER)
+	          FROM document_info d
+	          LEFT JOIN meeting_status m ON m.meeting_id = d.meeting_id
+	          WHERE ` + strings.Join(clauses, " AND ") + `
+	          ORDER BY d.government_id, d.meeting_date, d.kind, d.source_url`
 
 	rows, err := db.Query(query, args...)
 	if err != nil {
@@ -99,16 +102,19 @@ func Meetings(db *sql.DB, f Filter) ([]Row, error) {
 	out := []Row{}
 	for rows.Next() {
 		var (
-			r                              Row
-			meeting, posted, title, source sql.NullString
-			lead                           sql.NullInt64
+			r                                                      Row
+			meeting, posted, meetingType, title, meetingID, source sql.NullString
+			lead                                                   sql.NullInt64
 		)
-		if err := rows.Scan(&r.GovernmentID, &r.Kind, &meeting, &posted, &title, &source, &lead); err != nil {
+		if err := rows.Scan(&r.GovernmentID, &r.Kind, &meeting, &posted, &meetingType, &title,
+			&meetingID, &source, &lead); err != nil {
 			return nil, err
 		}
 		r.MeetingDate = meeting.String
 		r.PostedAt = posted.String
+		r.MeetingType = meetingType.String
 		r.Title = title.String
+		r.MeetingID = meetingID.String
 		r.SourceURL = source.String
 		if lead.Valid {
 			v := lead.Int64
@@ -117,13 +123,6 @@ func Meetings(db *sql.DB, f Filter) ([]Row, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
-}
-
-// hasColumn reports whether a table has the named column.
-func hasColumn(db *sql.DB, table, column string) (bool, error) {
-	var n int
-	err := db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&n)
-	return n > 0, err
 }
 
 func validDate(s string) error {
@@ -178,44 +177,52 @@ func median(values []float64) float64 {
 	return (sorted[mid-1] + sorted[mid]) / 2
 }
 
-// cellText is the text for one column of a row, with "-" for a missing value.
+// cellText is the raw text for one column of a row; a missing value is "".
 func cellText(r Row, column string) string {
-	var text string
 	switch column {
 	case "government_id":
-		text = r.GovernmentID
+		return r.GovernmentID
 	case "kind":
-		text = r.Kind
+		return r.Kind
 	case "meeting_date":
-		text = r.MeetingDate
+		return r.MeetingDate
 	case "posted_at":
-		text = r.PostedAt
+		return r.PostedAt
 	case "posted_minus_meeting_days":
 		if r.PostedMinusMeetingDays != nil {
-			text = fmt.Sprint(*r.PostedMinusMeetingDays)
+			return fmt.Sprint(*r.PostedMinusMeetingDays)
 		}
+		return ""
+	case "meeting_type":
+		return r.MeetingType
 	case "title":
-		text = r.Title
+		return r.Title
+	case "meeting_id":
+		return r.MeetingID
 	case "source_url":
-		text = r.SourceURL
+		return r.SourceURL
 	}
-	if text == "" {
-		return "-"
-	}
-	return text
+	return ""
 }
 
-// ToTable is a plain-text table of every column except source_url.
+// displayText is cellText with "-" for a missing value, for the human-readable views.
+func displayText(r Row, column string) string {
+	if t := cellText(r, column); t != "" {
+		return t
+	}
+	return "-"
+}
+
+// ToTable is a plain-text table of the table columns.
 func ToTable(rows []Row) string {
 	if len(rows) == 0 {
 		return "no documents match"
 	}
-	cols := Columns[:len(Columns)-1]
-	widths := make([]int, len(cols))
-	for i, c := range cols {
+	widths := make([]int, len(tableColumns))
+	for i, c := range tableColumns {
 		widths[i] = len(c)
 		for _, r := range rows {
-			widths[i] = max(widths[i], len(cellText(r, c)))
+			widths[i] = max(widths[i], len(displayText(r, c)))
 		}
 	}
 	line := func(cells []string) string {
@@ -225,19 +232,19 @@ func ToTable(rows []Row) string {
 		}
 		return strings.Join(padded, "  ")
 	}
-	head := line(cols)
+	head := line(tableColumns)
 	lines := []string{head, strings.Repeat("-", len(head))}
 	for _, r := range rows {
-		cells := make([]string, len(cols))
-		for i, c := range cols {
-			cells[i] = cellText(r, c)
+		cells := make([]string, len(tableColumns))
+		for i, c := range tableColumns {
+			cells[i] = displayText(r, c)
 		}
 		lines = append(lines, line(cells))
 	}
 	return strings.Join(lines, "\n")
 }
 
-// ToCSV writes every column, with a header line.
+// ToCSV writes every column, with a header line. A missing value is an empty cell.
 func ToCSV(rows []Row) (string, error) {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
@@ -247,7 +254,7 @@ func ToCSV(rows []Row) (string, error) {
 	for _, r := range rows {
 		record := make([]string, len(Columns))
 		for i, c := range Columns {
-			record[i] = rawText(r, c)
+			record[i] = cellText(r, c)
 		}
 		if err := w.Write(record); err != nil {
 			return "", err
@@ -255,18 +262,6 @@ func ToCSV(rows []Row) (string, error) {
 	}
 	w.Flush()
 	return buf.String(), w.Error()
-}
-
-// rawText is a cell's value without the "-" placeholder, for machine-readable output.
-func rawText(r Row, column string) string {
-	if column == "posted_minus_meeting_days" && r.PostedMinusMeetingDays == nil {
-		return ""
-	}
-	t := cellText(r, column)
-	if t == "-" {
-		return ""
-	}
-	return t
 }
 
 // ToJSON writes the rows as an indented JSON array.
@@ -295,7 +290,7 @@ func ToMarkdown(rows []Row, title string) string {
 	for _, r := range rows {
 		cells := make([]string, len(Columns))
 		for i, c := range Columns {
-			cells[i] = cell(cellText(r, c))
+			cells[i] = cell(displayText(r, c))
 		}
 		b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
 	}
