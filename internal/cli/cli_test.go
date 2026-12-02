@@ -259,7 +259,7 @@ func TestCommandsNeverWriteTheDatabase(t *testing.T) {
 	src := filepath.Join("..", "governments", "testdata", "sources.yaml")
 
 	runs := [][]string{
-		{"search", "bike", "--db", db},
+		{"search", "bike", "--db", db, "-m", "keyword"},
 		{"ask", "bike lane", "--db", db, "-m", "keyword"},
 		{"ask", "bike lane", "--db", db, "--ollama-url", srv.URL},
 		{"report", "meetings", "--db", db, "--summary"},
