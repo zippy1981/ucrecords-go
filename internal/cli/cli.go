@@ -41,12 +41,26 @@ const dbDefaultHelp = `$HOME/.ucrecords/data/ucrecords.sqlite (on Windows: %USER
 // defaultDBPath is the database file used when neither --db nor UCR_DB is set:
 // <home>/.ucrecords/data/ucrecords.sqlite. On Windows the home is %USERPROFILE%.
 func defaultDBPath() string {
+	return filepath.Join(ucrecordsDataDir(), "ucrecords.sqlite")
+}
+
+// ucrecordsDataDir is <home>/.ucrecords/data. Without a home directory (a container with no HOME,
+// say) it is a relative folder of the same shape.
+func ucrecordsDataDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		// No home directory (for example in a container with no HOME): use a relative folder.
-		return filepath.Join(dataDirName, "data", "ucrecords.sqlite")
+		return filepath.Join(dataDirName, "data")
 	}
-	return filepath.Join(home, dataDirName, "data", "ucrecords.sqlite")
+	return filepath.Join(home, dataDirName, "data")
+}
+
+// ensureHomeFolder creates ~/.ucrecords/data if it is missing, on every run. If that fails the
+// command still runs; a warning says why.
+func ensureHomeFolder(stderr io.Writer) {
+	dir := ucrecordsDataDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		fmt.Fprintf(stderr, "warning: cannot create %s: %v; continuing without it\n", dir, err)
+	}
 }
 
 // usage returns the help text, with the platform-specific default database path filled in.
@@ -80,6 +94,7 @@ var dbFlagHelp = "database file; env UCR_DB. Default: " + dbDefaultHelp
 
 // Run executes one command and returns its exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
+	ensureHomeFolder(stderr)
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage())
 		return 2
