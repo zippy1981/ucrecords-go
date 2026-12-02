@@ -228,6 +228,7 @@ func runPassages(name string, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return flagFailed(err)
 	}
+	dbExplicit := flagSet(fs, "db") || os.Getenv("UCR_DB") != ""
 	if len(positional) != 1 {
 		fmt.Fprintf(stderr, "ucr %s: expected one query, e.g. ucr %s \"bike lane\"\n", name, name)
 		return 2
@@ -259,7 +260,7 @@ func runPassages(name string, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	db, err := store.Open(o.dbPath)
+	db, err := openDatabase(o.dbPath, dbExplicit, stderr)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -329,7 +330,7 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	db, err := store.Open(*dbPath)
+	db, err := openDatabase(*dbPath, flagSet(fs, "db") || os.Getenv("UCR_DB") != "", stderr)
 	if err != nil {
 		return fail(stderr, err)
 	}
