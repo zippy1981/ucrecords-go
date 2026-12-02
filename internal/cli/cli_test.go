@@ -79,18 +79,52 @@ func TestHelpAndVersion(t *testing.T) {
 
 func TestSearchFlagsWorkAfterTheQuery(t *testing.T) {
 	db := storetest.New(t)
-	code, out, errw := run(t, "search", "bike", "--db", db, "-g", "example-city")
+	code, out, errw := run(t, "search", "bike", "--db", db, "-g", "example-city", "-m", "keyword")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errw)
 	}
-	if !strings.Contains(out, "[example-city | City Council | 2026-04-01 | agenda]") {
-		t.Errorf("output lacks the city hit:\n%s", out)
-	}
-	if strings.Contains(out, "example-town") {
-		t.Errorf("government filter let a town through:\n%s", out)
+	if !strings.Contains(out, "Government : example-city") || strings.Contains(out, "example-town") {
+		t.Errorf("government filter not applied:\n%s", out)
 	}
 	if !strings.Contains(out, "https://example.org/agenda-0401.pdf") {
 		t.Errorf("no citation:\n%s", out)
+	}
+}
+
+func TestSearchAndAskGiveTheSameOutput(t *testing.T) {
+	db := storetest.New(t)
+	srv := fakeOllama(t)
+	args := []string{"--db", db, "--ollama-url", srv.URL, "--model", storetest.Model, "-f", "json"}
+	_, askOut, _ := run(t, append([]string{"ask", "bike lane"}, args...)...)
+	_, searchOut, _ := run(t, append([]string{"search", "bike lane"}, args...)...)
+	if askOut != searchOut {
+		t.Errorf("search and ask differ:\nask:\n%s\nsearch:\n%s", askOut, searchOut)
+	}
+}
+
+func TestKindAndDateFlags(t *testing.T) {
+	db := storetest.New(t)
+	code, out, _ := run(t, "ask", "bike lane", "--db", db, "-m", "keyword", "-k", "agenda", "-f", "json")
+	var recs []map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &recs) != nil || len(recs) != 1 || recs[0]["kind"] != "agenda" {
+		t.Errorf("-k agenda: exit %d\n%s", code, out)
+	}
+	code, out, _ = run(t, "ask", "bike lane", "--db", db, "-m", "keyword", "--since", "2026-03-01", "--until", "2026-03-31", "-f", "json")
+	if code != 0 || json.Unmarshal([]byte(out), &recs) != nil || len(recs) != 1 || recs[0]["kind"] != "minutes" {
+		t.Errorf("--since/--until: exit %d\n%s", code, out)
+	}
+}
+
+func TestBadFilterValuesAreUsageErrors(t *testing.T) {
+	db := storetest.New(t)
+	for _, args := range [][]string{
+		{"ask", "q", "--db", db, "-k", "budget"},
+		{"ask", "q", "--db", db, "--since", "01/03/2026"},
+		{"search", "q", "--db", db, "--until", "soon"},
+	} {
+		if code, _, errw := run(t, args...); code != 2 || errw == "" {
+			t.Errorf("%v: exit %d, stderr %q; want usage error 2", args, code, errw)
+		}
 	}
 }
 
