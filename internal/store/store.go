@@ -28,7 +28,7 @@ func Open(path string) (*sql.DB, error) {
 		if absErr != nil {
 			abs = path
 		}
-		return nil, fmt.Errorf("%w at %s; build it with `ucrecords serve` first", ErrNoDatabase, abs)
+		return nil, fmt.Errorf("%w at %s", ErrNoDatabase, abs)
 	}
 	// query_only is set per connection, so it holds for every connection the pool opens.
 	db, err := sql.Open("sqlite", path+"?_pragma=query_only(1)")
