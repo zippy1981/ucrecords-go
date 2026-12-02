@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,20 +21,6 @@ func run(t *testing.T, args ...string) (int, string, string) {
 	var out, errw bytes.Buffer
 	code := Run(args, &out, &errw)
 	return code, out.String(), errw.String()
-}
-
-// fakeOllama answers /api/embed with a fixed vector, as the real server does for one input.
-func fakeOllama(t *testing.T) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/embed" {
-			http.NotFound(w, r)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"embeddings": [][]float64{{1, 0, 0}}})
-	}))
-	t.Cleanup(srv.Close)
-	return srv
 }
 
 func fileDigest(t *testing.T, path string) [32]byte {
@@ -93,7 +77,7 @@ func TestSearchFlagsWorkAfterTheQuery(t *testing.T) {
 
 func TestSearchAndAskGiveTheSameOutput(t *testing.T) {
 	db := storetest.New(t)
-	srv := fakeOllama(t)
+	srv := ollamaWith(t, storetest.Model)
 	args := []string{"--db", db, "--ollama-url", srv.URL, "--model", storetest.Model, "-f", "json"}
 	_, askOut, _ := run(t, append([]string{"ask", "bike lane"}, args...)...)
 	_, searchOut, _ := run(t, append([]string{"search", "bike lane"}, args...)...)
@@ -150,7 +134,7 @@ func TestAskKeywordListAndJSON(t *testing.T) {
 
 func TestAskHybridUsesOllama(t *testing.T) {
 	db := storetest.New(t)
-	srv := fakeOllama(t)
+	srv := ollamaWith(t, storetest.Model)
 	code, out, errw := run(t, "ask", "bike lane", "--db", db, "--ollama-url", srv.URL, "--model", storetest.Model, "-f", "json")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errw)
@@ -254,7 +238,7 @@ func TestGovernmentsCommand(t *testing.T) {
 // Every command is read-only: the database file is byte-for-byte the same afterwards.
 func TestCommandsNeverWriteTheDatabase(t *testing.T) {
 	db := storetest.New(t)
-	srv := fakeOllama(t)
+	srv := ollamaWith(t, storetest.Model)
 	before := fileDigest(t, db)
 	src := filepath.Join("..", "governments", "testdata", "sources.yaml")
 
