@@ -63,11 +63,11 @@ func (p Passage) Citation() string {
 
 // Options controls one passage search.
 type Options struct {
-	Mode       string    // ModeKeyword (default), ModeVector or ModeHybrid
-	QueryVec   []float64 // required for vector and hybrid
-	Model      string    // embedding model whose vectors to compare with; required for vector and hybrid
-	Government string    // only this government id; empty for all
-	Limit      int       // passages to return
+	Mode     string    // ModeKeyword (default), ModeVector or ModeHybrid
+	QueryVec []float64 // required for vector and hybrid
+	Model    string    // embedding model whose vectors to compare with; required for vector and hybrid
+	Filters  Filters   // narrow the candidates before ranking
+	Limit    int       // passages to return
 }
 
 // wordPattern matches the runs of letters, digits and underscores that count as words.
@@ -104,7 +104,7 @@ func Passages(db *sql.DB, query string, opts Options) ([]Passage, error) {
 	rankings := map[string][]int64{}
 	var order []string // rankings in a fixed order, so ties resolve the same way every run
 	if mode == ModeKeyword || mode == ModeHybrid {
-		ids, err := keywordRanking(db, query)
+		ids, err := keywordRanking(db, query, opts.Filters)
 		if err != nil {
 			return nil, err
 		}
@@ -112,7 +112,7 @@ func Passages(db *sql.DB, query string, opts Options) ([]Passage, error) {
 		order = append(order, ModeKeyword)
 	}
 	if mode == ModeVector || mode == ModeHybrid {
-		ids, err := vectorRanking(db, opts.QueryVec, opts.Model)
+		ids, err := vectorRanking(db, opts.QueryVec, opts.Model, opts.Filters)
 		if err != nil {
 			return nil, err
 		}
@@ -133,7 +133,7 @@ func Passages(db *sql.DB, query string, opts Options) ([]Passage, error) {
 		if err != nil {
 			return nil, err
 		}
-		if p == nil || (opts.Government != "" && p.Government != opts.Government) {
+		if p == nil {
 			continue
 		}
 		// One passage per source document: the best-ranked chunk wins, so a minutes file that
@@ -152,13 +152,17 @@ func Passages(db *sql.DB, query string, opts Options) ([]Passage, error) {
 	return out, nil
 }
 
-func keywordRanking(db *sql.DB, query string) ([]int64, error) {
+func keywordRanking(db *sql.DB, query string, f Filters) ([]int64, error) {
+	where, params := f.clause()
+	args := append([]any{FTSQuery(query)}, params...)
+	args = append(args, candidates)
 	rows, err := db.Query(
 		`SELECT c.id FROM chunks_fts
 		 JOIN chunks c ON c.id = chunks_fts.rowid
-		 WHERE chunks_fts MATCH ?
+		 JOIN document_info d ON d.id = c.document_id
+		 WHERE chunks_fts MATCH ? AND `+where+`
 		 ORDER BY bm25(chunks_fts) LIMIT ?`,
-		FTSQuery(query), candidates,
+		args...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("keyword search: %w", err)
@@ -170,11 +174,15 @@ func keywordRanking(db *sql.DB, query string) ([]int64, error) {
 // vectorRanking scores every stored vector for the model by cosine similarity with the query.
 // The Python module uses sqlite-vec when it is loaded; this port always scans, which gives the
 // same ranking and needs no extension.
-func vectorRanking(db *sql.DB, query []float64, model string) ([]int64, error) {
+func vectorRanking(db *sql.DB, query []float64, model string, f Filters) ([]int64, error) {
+	where, params := f.clause()
+	args := append([]any{model}, params...)
 	rows, err := db.Query(
 		`SELECT e.chunk_id, e.embedding FROM chunk_embeddings e
 		 JOIN embedding_runs r ON r.id = e.embedding_run_id
-		 WHERE r.model = ?`, model)
+		 JOIN chunks c ON c.id = e.chunk_id
+		 JOIN document_info d ON d.id = c.document_id
+		 WHERE r.model = ? AND `+where, args...)
 	if err != nil {
 		return nil, fmt.Errorf("vector search: %w", err)
 	}

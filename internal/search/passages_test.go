@@ -76,7 +76,7 @@ func TestOnePassagePerDocument(t *testing.T) {
 
 func TestGovernmentFilter(t *testing.T) {
 	db := open(t)
-	hits, err := Passages(db, "bike", Options{Mode: ModeKeyword, Government: "example-city", Limit: 10})
+	hits, err := Passages(db, "bike", Options{Mode: ModeKeyword, Filters: Filters{Government: "example-city"}, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,37 +151,5 @@ func TestDimensionMismatchIsAnError(t *testing.T) {
 	_, err := Passages(db, "x", Options{Mode: ModeVector, QueryVec: []float64{1, 0}, Model: storetest.Model})
 	if err == nil || !strings.Contains(err.Error(), "dimensions") {
 		t.Fatalf("error = %v, want a dimensions error", err)
-	}
-}
-
-func TestPagesSearch(t *testing.T) {
-	db := open(t)
-	hits, err := Pages(db, "bike", "", 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(hits) != 2 {
-		t.Fatalf("got %d page hits, want 2", len(hits))
-	}
-	for _, h := range hits {
-		if !strings.Contains(h.Snippet, "[bike]") {
-			t.Errorf("snippet does not mark the match: %q", h.Snippet)
-		}
-	}
-	// example-town has one bike-lane page (aa11, page 1), and nothing from example-city.
-	town, err := Pages(db, "bike", "example-town", 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(town) != 1 || town[0].Government != "example-town" || town[0].PageNo != 1 {
-		t.Errorf("example-town filter = %+v, want its one bike-lane page", town)
-	}
-}
-
-func TestPagesReportsFTSSyntaxErrors(t *testing.T) {
-	db := open(t)
-	// Like the Python tool, the query goes to FTS5 unchanged, so unbalanced quotes are an error.
-	if _, err := Pages(db, `"unclosed`, "", 10); err == nil {
-		t.Fatal("expected an FTS5 syntax error")
 	}
 }

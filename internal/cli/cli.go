@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/zippy1981/ucrecords-go/internal/governments"
 	"github.com/zippy1981/ucrecords-go/internal/jsonout"
@@ -55,9 +57,10 @@ func usage() string {
 const usageTemplate = `ucr: read-only search and reports over the published ucrecords database
 
 Usage:
-  ucr search <query> [-g ID] [-l N] [--db PATH]
-  ucr ask <question> [-m keyword|vector|hybrid] [-g ID] [-l N] [-f list|table|json|csv]
-                     [--text-chars N] [--db PATH] [--ollama-url URL] [--model NAME]
+  ucr ask <question> [-m keyword|vector|hybrid] [-g ID] [-k KIND]... [--since DATE] [--until DATE]
+                     [-l N] [-f list|table|json|csv] [--text-chars N] [--db PATH]
+                     [--ollama-url URL] [--model NAME]
+  ucr search <query>   the same as ask, with the same options and output
   ucr report meetings [-g ID] [--since DATE] [--until DATE] [--missing] [--summary]
                       [--format table|csv|json|markdown] [-o FILE] [--db PATH]
   ucr governments [--sources PATH] [--working] [--json]
@@ -84,9 +87,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	var code int
 	switch args[0] {
 	case "search":
-		code = runSearch(args[1:], stdout, stderr)
+		code = runPassages("search", args[1:], stdout, stderr)
 	case "ask":
-		code = runAsk(args[1:], stdout, stderr)
+		code = runPassages("ask", args[1:], stdout, stderr)
 	case "report":
 		code = runReport(args[1:], stdout, stderr)
 	case "governments":
@@ -156,71 +159,54 @@ func terminalWidth() int {
 	return 100
 }
 
-func runSearch(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("search", stderr)
-	dbPath := fs.String("db", envOr("UCR_DB", defaultDBPath()), dbFlagHelp)
-	var government string
-	fs.StringVar(&government, "g", "", "only documents from this government id")
-	fs.StringVar(&government, "government", "", "only documents from this government id")
-	fs.StringVar(&government, "gov", "", "only documents from this government id")
-	limit := fs.Int("l", 10, "number of pages to show")
-	fs.IntVar(limit, "limit", 10, "number of pages to show")
+// stringList is a flag that can be repeated: -k minutes -k agenda.
+type stringList []string
 
-	positional, err := parseArgs(fs, args)
-	if err != nil {
-		return flagFailed(err)
-	}
-	if len(positional) != 1 {
-		fmt.Fprintln(stderr, "ucr search: expected one query, e.g. ucr search \"bike lane\"")
-		return 2
-	}
+func (s *stringList) String() string { return strings.Join(*s, ",") }
 
-	db, err := store.Open(*dbPath)
-	if err != nil {
-		return fail(stderr, err)
-	}
-	defer db.Close()
-	if err := store.RequireCurrentSchema(db); err != nil {
-		return fail(stderr, err)
-	}
-
-	hits, err := search.Pages(db, positional[0], government, *limit)
-	if err != nil {
-		return fail(stderr, err)
-	}
-	if len(hits) == 0 {
-		fmt.Fprintln(stderr, "no matching pages")
-		return 0
-	}
-	for _, h := range hits {
-		date := "-"
-		if h.MeetingDate.Valid {
-			date = h.MeetingDate.String
-		}
-		fmt.Fprintf(stdout, "[%s | %s | %s | %s]\n", h.Government, h.Body, date, h.Kind)
-		fmt.Fprintf(stdout, "  %s\n", h.Snippet)
-		fmt.Fprintf(stdout, "  %s\n", h.Citation())
-	}
-	return 0
+func (s *stringList) Set(v string) error {
+	*s = append(*s, v)
+	return nil
 }
 
-func runAsk(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("ask", stderr)
-	dbPath := fs.String("db", envOr("UCR_DB", defaultDBPath()), dbFlagHelp)
-	ollamaURL := fs.String("ollama-url", envOr("UCR_OLLAMA_URL", defaultOllamaURL),
+// passageOptions are the flags ask and search share.
+type passageOptions struct {
+	dbPath     string
+	ollamaURL  string
+	model      string
+	mode       string
+	format     string
+	government string
+	kinds      stringList
+	since      string
+	until      string
+	limit      int
+	textChars  int
+}
+
+// runPassages is the command behind both ask and search. The two take the same options and print
+// the same output; only the name in the error messages differs.
+func runPassages(name string, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet(name, stderr)
+	var o passageOptions
+	fs.StringVar(&o.dbPath, "db", envOr("UCR_DB", defaultDBPath()), dbFlagHelp)
+	fs.StringVar(&o.ollamaURL, "ollama-url", envOr("UCR_OLLAMA_URL", defaultOllamaURL),
 		"Ollama server for vector and hybrid search")
-	model := fs.String("model", envOr("UCR_MODEL", defaultModel), "embedding model name")
-	mode := fs.String("m", search.ModeHybrid, "keyword, vector or hybrid")
-	fs.StringVar(mode, "mode", search.ModeHybrid, "keyword, vector or hybrid")
-	var government string
-	fs.StringVar(&government, "g", "", "only documents from this government id")
-	fs.StringVar(&government, "government", "", "only documents from this government id")
-	fs.StringVar(&government, "gov", "", "only documents from this government id")
-	limit := fs.Int("l", 5, "number of passages to show")
-	fs.IntVar(limit, "limit", 5, "number of passages to show")
-	format := fs.String("f", search.FormatList, "list, table, json or csv")
-	fs.StringVar(format, "format", search.FormatList, "list, table, json or csv")
-	textChars := fs.Int("text-chars", search.DefaultTextChars,
+	fs.StringVar(&o.model, "model", envOr("UCR_MODEL", defaultModel), "embedding model name")
+	fs.StringVar(&o.mode, "m", search.ModeHybrid, "keyword, vector or hybrid")
+	fs.StringVar(&o.mode, "mode", search.ModeHybrid, "keyword, vector or hybrid")
+	fs.StringVar(&o.government, "g", "", "only documents from this government id (sources.yaml)")
+	fs.StringVar(&o.government, "government", "", "only documents from this government id")
+	fs.StringVar(&o.government, "gov", "", "only documents from this government id")
+	fs.Var(&o.kinds, "k", "only this kind of document; repeatable (for example -k minutes -k agenda)")
+	fs.Var(&o.kinds, "kind", "only this kind of document; repeatable")
+	fs.StringVar(&o.since, "since", "", "meeting date on or after YYYY-MM-DD")
+	fs.StringVar(&o.until, "until", "", "meeting date on or before YYYY-MM-DD")
+	fs.IntVar(&o.limit, "l", 5, "number of passages to show")
+	fs.IntVar(&o.limit, "limit", 5, "number of passages to show")
+	fs.StringVar(&o.format, "f", search.FormatList, "list, table, json or csv")
+	fs.StringVar(&o.format, "format", search.FormatList, "list, table, json or csv")
+	fs.IntVar(&o.textChars, "text-chars", search.DefaultTextChars,
 		"list and table: cut text at about N characters; 0 keeps all of it")
 
 	positional, err := parseArgs(fs, args)
@@ -228,22 +214,37 @@ func runAsk(args []string, stdout, stderr io.Writer) int {
 		return flagFailed(err)
 	}
 	if len(positional) != 1 {
-		fmt.Fprintln(stderr, "ucr ask: expected one question, e.g. ucr ask \"bike lane\"")
+		fmt.Fprintf(stderr, "ucr %s: expected one query, e.g. ucr %s \"bike lane\"\n", name, name)
 		return 2
 	}
-	question := positional[0]
-	if *mode != search.ModeKeyword && *mode != search.ModeVector && *mode != search.ModeHybrid {
-		fmt.Fprintf(stderr, "ucr ask: unknown mode %q (keyword, vector or hybrid)\n", *mode)
+	query := positional[0]
+	if o.mode != search.ModeKeyword && o.mode != search.ModeVector && o.mode != search.ModeHybrid {
+		fmt.Fprintf(stderr, "ucr %s: unknown mode %q (keyword, vector or hybrid)\n", name, o.mode)
 		return 2
 	}
-	switch *format {
+	switch o.format {
 	case search.FormatList, search.FormatTable, search.FormatJSON, search.FormatCSV:
 	default:
-		fmt.Fprintf(stderr, "ucr ask: unknown format %q (list, table, json or csv)\n", *format)
+		fmt.Fprintf(stderr, "ucr %s: unknown format %q (list, table, json or csv)\n", name, o.format)
 		return 2
 	}
+	for _, k := range o.kinds {
+		if !search.IsDocumentKind(k) {
+			fmt.Fprintf(stderr, "ucr %s: unknown kind %q (%s)\n", name, k,
+				strings.Join(search.DocumentKinds, ", "))
+			return 2
+		}
+	}
+	for flagName, value := range map[string]string{"--since": o.since, "--until": o.until} {
+		if value != "" {
+			if _, err := time.Parse("2006-01-02", value); err != nil {
+				fmt.Fprintf(stderr, "ucr %s: %s wants a date as YYYY-MM-DD, got %q\n", name, flagName, value)
+				return 2
+			}
+		}
+	}
 
-	db, err := store.Open(*dbPath)
+	db, err := store.Open(o.dbPath)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -252,21 +253,31 @@ func runAsk(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 
-	opts := search.Options{Mode: *mode, Model: *model, Government: government, Limit: *limit}
-	if *mode != search.ModeKeyword {
-		client := ollama.New(*ollamaURL, *model)
-		vec, err := client.EmbedQuery(context.Background(), question)
+	opts := search.Options{
+		Mode:  o.mode,
+		Model: o.model,
+		Filters: search.Filters{
+			Government: o.government,
+			Kinds:      o.kinds,
+			Since:      o.since,
+			Until:      o.until,
+		},
+		Limit: o.limit,
+	}
+	if o.mode != search.ModeKeyword {
+		client := ollama.New(o.ollamaURL, o.model)
+		vec, err := client.EmbedQuery(context.Background(), query)
 		if err != nil {
 			return fail(stderr, err)
 		}
 		opts.QueryVec = vec
 	}
 
-	hits, err := search.Passages(db, question, opts)
+	hits, err := search.Passages(db, query, opts)
 	if err != nil {
 		return fail(stderr, err)
 	}
-	text, err := search.Render(hits, *format, *textChars, terminalWidth())
+	text, err := search.Render(hits, o.format, o.textChars, terminalWidth())
 	if err != nil {
 		return fail(stderr, err)
 	}
