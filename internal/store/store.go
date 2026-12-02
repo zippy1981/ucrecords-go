@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver with FTS5; no cgo
 )
@@ -22,7 +23,12 @@ var ErrNoDatabase = errors.New("no database")
 func Open(path string) (*sql.DB, error) {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() || info.Size() == 0 {
-		return nil, fmt.Errorf("%w at %s; build it with `ucrecords serve` first", ErrNoDatabase, path)
+		// Report the absolute path, so the message says exactly which file is missing.
+		abs, absErr := filepath.Abs(path)
+		if absErr != nil {
+			abs = path
+		}
+		return nil, fmt.Errorf("%w at %s; build it with `ucrecords serve` first", ErrNoDatabase, abs)
 	}
 	// query_only is set per connection, so it holds for every connection the pool opens.
 	db, err := sql.Open("sqlite", path+"?_pragma=query_only(1)")
