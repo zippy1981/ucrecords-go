@@ -74,3 +74,43 @@ func (c *Client) EmbedQuery(ctx context.Context, question string) ([]float64, er
 	}
 	return out.Embeddings[0], nil
 }
+
+type tagsResponse struct {
+	Models []struct {
+		Name  string `json:"name"`
+		Model string `json:"model"`
+	} `json:"models"`
+}
+
+// HasModel reports whether the server has the configured model installed. A name without a tag
+// matches its :latest tag. An error means the server could not be asked at all.
+func (c *Client) HasModel(ctx context.Context) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/api/tags", nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("ollama: HTTP %d listing models", resp.StatusCode)
+	}
+	var tags tagsResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&tags); err != nil {
+		return false, fmt.Errorf("ollama: unreadable model list: %w", err)
+	}
+	want := c.Model
+	if !strings.Contains(want, ":") {
+		want += ":latest"
+	}
+	for _, m := range tags.Models {
+		for _, name := range []string{m.Name, m.Model} {
+			if name == c.Model || name == want {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
