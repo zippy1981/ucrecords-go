@@ -30,7 +30,7 @@ const (
 
 // Passage is one ranked chunk with its document's provenance.
 type Passage struct {
-	ChunkID     string
+	ChunkID     int64
 	Government  string
 	Body        string
 	Kind        string
@@ -101,7 +101,7 @@ func Passages(db *sql.DB, query string, opts Options) ([]Passage, error) {
 		return nil, fmt.Errorf("%s search needs a query vector and a model", mode)
 	}
 
-	rankings := map[string][]string{}
+	rankings := map[string][]int64{}
 	var order []string // rankings in a fixed order, so ties resolve the same way every run
 	if mode == ModeKeyword || mode == ModeHybrid {
 		ids, err := keywordRanking(db, query)
@@ -152,10 +152,10 @@ func Passages(db *sql.DB, query string, opts Options) ([]Passage, error) {
 	return out, nil
 }
 
-func keywordRanking(db *sql.DB, query string) ([]string, error) {
+func keywordRanking(db *sql.DB, query string) ([]int64, error) {
 	rows, err := db.Query(
 		`SELECT c.id FROM chunks_fts
-		 JOIN chunks c ON c.rowid = chunks_fts.rowid
+		 JOIN chunks c ON c.id = chunks_fts.rowid
 		 WHERE chunks_fts MATCH ?
 		 ORDER BY bm25(chunks_fts) LIMIT ?`,
 		FTSQuery(query), candidates,
@@ -170,27 +170,30 @@ func keywordRanking(db *sql.DB, query string) ([]string, error) {
 // vectorRanking scores every stored vector for the model by cosine similarity with the query.
 // The Python module uses sqlite-vec when it is loaded; this port always scans, which gives the
 // same ranking and needs no extension.
-func vectorRanking(db *sql.DB, query []float64, model string) ([]string, error) {
-	rows, err := db.Query(`SELECT chunk_id, embedding FROM chunk_embeddings WHERE model = ?`, model)
+func vectorRanking(db *sql.DB, query []float64, model string) ([]int64, error) {
+	rows, err := db.Query(
+		`SELECT e.chunk_id, e.embedding FROM chunk_embeddings e
+		 JOIN embedding_runs r ON r.id = e.embedding_run_id
+		 WHERE r.model = ?`, model)
 	if err != nil {
 		return nil, fmt.Errorf("vector search: %w", err)
 	}
 	defer rows.Close()
 
 	type scored struct {
-		id    string
+		id    int64
 		score float64
 	}
 	var all []scored
 	for rows.Next() {
-		var id string
+		var id int64
 		var blob []byte
 		if err := rows.Scan(&id, &blob); err != nil {
 			return nil, err
 		}
 		vec, err := fromBlob(blob)
 		if err != nil {
-			return nil, fmt.Errorf("chunk %s: %w", id, err)
+			return nil, fmt.Errorf("chunk %d: %w", id, err)
 		}
 		if len(vec) != len(query) {
 			return nil, fmt.Errorf("query has %d dimensions, stored vectors have %d", len(query), len(vec))
@@ -209,7 +212,7 @@ func vectorRanking(db *sql.DB, query []float64, model string) ([]string, error) 
 	if len(all) > candidates {
 		all = all[:candidates]
 	}
-	ids := make([]string, len(all))
+	ids := make([]int64, len(all))
 	for i, s := range all {
 		ids[i] = s.id
 	}
@@ -218,10 +221,10 @@ func vectorRanking(db *sql.DB, query []float64, model string) ([]string, error) 
 
 // fuse combines rankings with reciprocal rank fusion. It returns each chunk's fused score, the
 // rankings it appeared in, and the chunk ids sorted best first.
-func fuse(rankings map[string][]string, order []string) (map[string]float64, map[string]string, []string) {
-	scores := map[string]float64{}
-	matched := map[string]string{}
-	var first []string
+func fuse(rankings map[string][]int64, order []string) (map[int64]float64, map[int64]string, []int64) {
+	scores := map[int64]float64{}
+	matched := map[int64]string{}
+	var first []int64
 	for _, name := range order {
 		for rank, id := range rankings[name] {
 			if _, seen := scores[id]; !seen {
@@ -239,12 +242,12 @@ func fuse(rankings map[string][]string, order []string) (map[string]float64, map
 	return scores, matched, first
 }
 
-func loadPassage(db *sql.DB, chunkID string) (*Passage, error) {
+func loadPassage(db *sql.DB, chunkID int64) (*Passage, error) {
 	var p Passage
 	err := db.QueryRow(
 		`SELECT d.government_id, d.body, d.kind, d.meeting_date, d.source_url, d.ext,
 		        d.sha256, c.page_start, c.page_end, c.char_start, c.char_end, c.chunk_text
-		 FROM chunks c JOIN documents d ON d.sha256 = c.document_sha256
+		 FROM chunks c JOIN document_info d ON d.id = c.document_id
 		 WHERE c.id = ?`, chunkID,
 	).Scan(&p.Government, &p.Body, &p.Kind, &p.MeetingDate, &p.SourceURL, &p.Ext,
 		&p.SHA256, &p.PageStart, &p.PageEnd, &p.CharStart, &p.CharEnd, &p.Text)
@@ -258,10 +261,10 @@ func loadPassage(db *sql.DB, chunkID string) (*Passage, error) {
 	return &p, nil
 }
 
-func scanIDs(rows *sql.Rows) ([]string, error) {
-	var ids []string
+func scanIDs(rows *sql.Rows) ([]int64, error) {
+	var ids []int64
 	for rows.Next() {
-		var id string
+		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}

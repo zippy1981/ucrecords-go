@@ -18,6 +18,12 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed lookups.sql
+var lookups string
+
+// Model is the embedding model name used in the fixture, with 3 dimensions.
+const Model = "test-embed"
+
 // blob encodes an embedding the way the pipeline stores it: float32, little-endian.
 func blob(v []float32) []byte {
 	out := make([]byte, 4*len(v))
@@ -27,13 +33,11 @@ func blob(v []float32) []byte {
 	return out
 }
 
-// Model is the embedding model name used in the fixture, with 3 dimensions.
-const Model = "test-embed"
-
 // New creates a database file in a temporary folder and returns its path.
 //
-// It holds two governments, three documents (one with no posted date), their pages and chunks,
-// the full-text indexes, and vectors for each chunk in Model.
+// It holds two governments, two meetings, three documents, their pages and chunks, the
+// full-text indexes, and an embedding for each chunk in Model. The schema is the current one
+// (integer keys, document_info view).
 func New(t testing.TB) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ucrecords.sqlite")
@@ -45,21 +49,24 @@ func New(t testing.TB) string {
 	if _, err := db.Exec(schema); err != nil {
 		t.Fatalf("apply schema: %v", err)
 	}
+	if _, err := db.Exec(lookups); err != nil {
+		t.Fatalf("apply lookups: %v", err)
+	}
 	for _, stmt := range fixtureSQL() {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("fixture %q: %v", stmt, err)
 		}
 	}
-	// Chunk vectors: chunk id -> embedding.
-	vectors := map[string][]float32{
-		"aa11:0000": {1, 0, 0},
-		"aa11:0001": {0, 1, 0},
-		"bb22:0000": {0.9, 0.1, 0},
+	// Embedding per chunk id (chunk ids are integers in the current schema).
+	vectors := map[int]([]float32){
+		1: {1, 0, 0},     // aa11 page 1, "bike lane on Main Street"
+		2: {0, 1, 0},     // aa11 page 2, "roll call"
+		3: {0.9, 0.1, 0}, // bb22, "bike lane ordinance"
 	}
 	for id, v := range vectors {
 		if _, err := db.Exec(
-			`INSERT INTO chunk_embeddings (chunk_id, model, embedding) VALUES (?, ?, ?)`,
-			id, Model, blob(v),
+			`INSERT INTO chunk_embeddings (chunk_id, embedding_run_id, embedding) VALUES (?, 1, ?)`,
+			id, blob(v),
 		); err != nil {
 			t.Fatal(err)
 		}
@@ -82,49 +89,43 @@ func fixtureSQL() []string {
 	return out
 }
 
+// The lookup ids used here: government_type 5 township, 2 city; platform 1 civicplus_agendacenter,
+// 11 wordpress; document_kind 1 agenda, 2 minutes; text_source 1 text_layer; meeting_type 6 Regular,
+// 1 Official.
 var fixture = []string{
-	`INSERT INTO governments (id, name, type, platform) VALUES
-		('example-town', 'Township of Example', 'township', 'civicplus_agendacenter'),
-		('example-city', 'City of Sample', 'city', 'wordpress')`,
+	`INSERT INTO governments (id, slug, name, government_type_id, platform_id) VALUES
+		(1, 'example-town', 'Township of Example', 5, 1),
+		(2, 'example-city', 'City of Sample', 2, 11)`,
 
-	`INSERT INTO documents (sha256, ext, bytes, government_id, body, kind, meeting_date, title,
-		source_url, fetched_at, page_count, text_source, posted_at, source_json) VALUES
-		('SHA_AA',
-		 'pdf', 1000, 'example-town', 'Township Committee', 'minutes', '2026-03-02',
-		 'Minutes | March 2', 'https://example.org/minutes-0302.pdf', '2026-03-10T00:00:00Z', 2,
-		 'text_layer', '2026-03-05T09:00:00', NULL),
-		('SHA_BB',
-		 'pdf', 2000, 'example-city', 'City Council', 'agenda', '2026-04-01',
-		 'Agenda April 1', 'https://example.org/agenda-0401.pdf', '2026-04-02T00:00:00Z', 1,
-		 'text_layer', NULL, NULL),
-		('SHA_CC',
-		 'pdf', 3000, 'example-town', 'Township Committee', 'agenda', '2026-02-02',
-		 'Agenda February 2', 'https://example.org/agenda-0202.pdf', '2026-02-03T00:00:00Z', 1,
-		 'text_layer', '2026-01-30T12:00:00', NULL)`,
+	`INSERT INTO meetings (id, meeting_key, government_id, body, meeting_date, meeting_type_id, platform_key) VALUES
+		(1, 'example-town:township-committee:2026-03-02', 1, 'Township Committee', '2026-03-02', 6, NULL),
+		(2, 'example-city:city-council:2026-04-01', 2, 'City Council', '2026-04-01', 1, NULL)`,
 
-	`INSERT INTO pages (document_sha256, page_no, page_text, text_source) VALUES
-		('SHA_AA', 1,
-		 'The committee discussed the bike lane on Main Street.', 'text_layer'),
-		('SHA_AA', 2,
-		 'Resolution adopted by roll call.', 'text_layer'),
-		('SHA_BB', 1,
-		 'Agenda item: bike lane ordinance, first reading.', 'text_layer'),
-		('SHA_CC', 1,
-		 'Agenda item: budget introduction.', 'text_layer')`,
+	`INSERT INTO documents (id, sha256, ext, bytes, government_id, body, kind_id, meeting_date, title,
+		source_url, fetched_at, page_count, text_source_id, posted_at, meeting_id, parent_kind_id) VALUES
+		(1, 'SHA_AA', 'pdf', 1000, 1, 'Township Committee', 2, '2026-03-02', 'Minutes | March 2',
+		 'https://example.org/minutes-0302.pdf', '2026-03-10T00:00:00Z', 2, 1, '2026-03-05T09:00:00', 1, -1),
+		(2, 'SHA_BB', 'pdf', 2000, 2, 'City Council', 1, '2026-04-01', 'Agenda April 1',
+		 'https://example.org/agenda-0401.pdf', '2026-04-02T00:00:00Z', 1, 1, NULL, 2, -1),
+		(3, 'SHA_CC', 'pdf', 3000, 1, 'Township Committee', 1, '2026-02-02', 'Agenda February 2',
+		 'https://example.org/agenda-0202.pdf', '2026-02-03T00:00:00Z', 1, 1, '2026-01-30T12:00:00', NULL, -1)`,
+
+	`INSERT INTO pages (id, document_id, page_no, page_text, text_source_id) VALUES
+		(1, 1, 1, 'The committee discussed the bike lane on Main Street.', 1),
+		(2, 1, 2, 'Resolution adopted by roll call.', 1),
+		(3, 2, 1, 'Agenda item: bike lane ordinance, first reading.', 1),
+		(4, 3, 1, 'Agenda item: budget introduction.', 1)`,
 
 	`INSERT INTO pages_fts (pages_fts) VALUES ('rebuild')`,
 
-	`INSERT INTO embedding_runs (model, dimensions, doc_prefix, query_prefix) VALUES
-		('test-embed', 3, 'search_document: ', 'search_query: ')`,
+	`INSERT INTO embedding_runs (id, model, dimensions, doc_prefix, query_prefix) VALUES
+		(1, 'test-embed', 3, 'search_document: ', 'search_query: ')`,
 
-	`INSERT INTO chunks (id, document_sha256, chunk_no, page_start, page_end, char_start, char_end,
+	`INSERT INTO chunks (id, chunk_key, document_id, chunk_no, page_start, page_end, char_start, char_end,
 		chunk_text) VALUES
-		('aa11:0000', 'SHA_AA',
-		 0, 1, 1, 0, 56, 'The committee discussed the bike lane on Main Street.'),
-		('aa11:0001', 'SHA_AA',
-		 1, 2, 2, 57, 90, 'Resolution adopted by roll call.'),
-		('bb22:0000', 'SHA_BB',
-		 0, 1, 1, 0, 45, 'Agenda item: bike lane ordinance, first reading.')`,
+		(1, 'SHA_AA:0000', 1, 0, 1, 1, 0, 56, 'The committee discussed the bike lane on Main Street.'),
+		(2, 'SHA_AA:0001', 1, 1, 2, 2, 57, 90, 'Resolution adopted by roll call.'),
+		(3, 'SHA_BB:0000', 2, 0, 1, 1, 0, 45, 'Agenda item: bike lane ordinance, first reading.')`,
 
 	`INSERT INTO chunks_fts (chunks_fts) VALUES ('rebuild')`,
 }

@@ -153,7 +153,7 @@ func TestMissingDatabaseIsAnErrorAndNotCreated(t *testing.T) {
 }
 
 func TestReportExplainsOldDatabase(t *testing.T) {
-	// A database from before posted dates: the documents table without posted_at.
+	// A database from before the integer-key schema: no document_info view.
 	path := filepath.Join(t.TempDir(), "old.sqlite")
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -165,8 +165,8 @@ func TestReportExplainsOldDatabase(t *testing.T) {
 	db.Close()
 
 	code, _, errw := run(t, "report", "meetings", "--db", path)
-	if code != 1 || !strings.Contains(errw, "predates posted dates") {
-		t.Errorf("exit %d, stderr %q; want a plain message about the old schema", code, errw)
+	if code != 1 || !strings.Contains(errw, "older schema") {
+		t.Errorf("exit %d, stderr %q; want a plain message about the older schema", code, errw)
 	}
 }
 

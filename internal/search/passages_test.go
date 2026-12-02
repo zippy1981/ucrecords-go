@@ -96,13 +96,13 @@ func TestVectorRankingUsesCosine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// aa11:0000 is identical to the query, bb22:0000 is close, aa11:0001 is orthogonal.
-	// aa11:0001 shares a document with aa11:0000, so it is dropped by the per-document rule.
+	// chunk 1 is identical to the query, chunk 3 is close, chunk 2 is orthogonal.
+	// chunk 2 shares a document with chunk 1, so it is dropped by the per-document rule.
 	if len(hits) != 2 {
 		t.Fatalf("got %d hits, want 2 (one per document): %+v", len(hits), hits)
 	}
-	if hits[0].ChunkID != "aa11:0000" || hits[1].ChunkID != "bb22:0000" {
-		t.Errorf("order = %s, %s; want aa11:0000, bb22:0000", hits[0].ChunkID, hits[1].ChunkID)
+	if hits[0].ChunkID != 1 || hits[1].ChunkID != 3 {
+		t.Errorf("order = %d, %d; want chunks 1, 3", hits[0].ChunkID, hits[1].ChunkID)
 	}
 	if hits[0].MatchedBy != ModeVector {
 		t.Errorf("MatchedBy = %q, want vector", hits[0].MatchedBy)
@@ -125,13 +125,13 @@ func TestHybridFusesBothRankings(t *testing.T) {
 	}
 	// Both bike-lane chunks rank first in one mode and second in the other, so their fused
 	// scores tie. The test checks the set, not the order between them.
-	ids := map[string]bool{hits[0].ChunkID: true, hits[1].ChunkID: true}
-	if !ids["aa11:0000"] || !ids["bb22:0000"] {
-		t.Errorf("hits = %v, want aa11:0000 and bb22:0000", ids)
+	ids := map[int64]bool{hits[0].ChunkID: true, hits[1].ChunkID: true}
+	if !ids[1] || !ids[3] {
+		t.Errorf("hits = %v, want chunks 1 and 3", ids)
 	}
 	for _, h := range hits {
 		if h.MatchedBy != "keyword+vector" {
-			t.Errorf("%s MatchedBy = %q, want keyword+vector", h.ChunkID, h.MatchedBy)
+			t.Errorf("chunk %d MatchedBy = %q, want keyword+vector", h.ChunkID, h.MatchedBy)
 		}
 	}
 	if hits[0].Score < hits[1].Score {

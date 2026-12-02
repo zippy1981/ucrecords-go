@@ -180,7 +180,7 @@ func runSearch(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	defer db.Close()
-	if err := store.RequireTable(db, "pages_fts"); err != nil {
+	if err := store.RequireCurrentSchema(db); err != nil {
 		return fail(stderr, err)
 	}
 
@@ -248,7 +248,7 @@ func runAsk(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	defer db.Close()
-	if err := store.RequireTable(db, "chunks_fts"); err != nil {
+	if err := store.RequireCurrentSchema(db); err != nil {
 		return fail(stderr, err)
 	}
 
@@ -308,7 +308,7 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	defer db.Close()
-	if err := store.RequireTable(db, "documents"); err != nil {
+	if err := store.RequireCurrentSchema(db); err != nil {
 		return fail(stderr, err)
 	}
 

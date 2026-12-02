@@ -38,8 +38,8 @@ func Pages(db *sql.DB, query string, government string, limit int) ([]PageHit, e
 		       p.page_no,
 		       snippet(pages_fts, 0, '[', ']', ' … ', 16)
 		FROM pages_fts
-		JOIN pages p ON p.rowid = pages_fts.rowid
-		JOIN documents d ON d.sha256 = p.document_sha256
+		JOIN pages p ON p.id = pages_fts.rowid
+		JOIN document_info d ON d.id = p.document_id
 		WHERE pages_fts MATCH ?`
 	args := []any{query}
 	if government != "" {
