@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -68,4 +69,20 @@ func seedFile(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestMissingDatabaseErrorShowsAbsolutePath(t *testing.T) {
+	_, err := Open("relative-missing.sqlite")
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(mustWd(t), "relative-missing.sqlite")) {
+		t.Fatalf("error = %v, want the absolute path", err)
+	}
+}
+
+func mustWd(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wd
 }
