@@ -1,0 +1,18 @@
+# Pre-commit hooks. Install once per clone with `make hooks`.
+# Markdown is formatted with the same markdownlint version CI runs (.github/workflows/markdown-lint.yml).
+repos:
+  - repo: local
+    hooks:
+      - id: markdownlint-fix
+        name: markdownlint --fix
+        entry: markdownlint --fix
+        language: node
+        additional_dependencies: ["markdownlint-cli@0.49.1"]
+        types: [markdown]
+        require_serial: true
+      - id: gofmt
+        name: gofmt
+        entry: gofmt -l -w
+        language: system
+        types: [go]
+        require_serial: true

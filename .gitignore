@@ -1,0 +1,21 @@
+# Build output
+bin/
+dist/
+*.test
+coverage.out
+
+# Published data: never committed. Only the Python pipeline (union-county-records) writes it.
+data/
+*.sqlite
+*.sqlite-journal
+*.parquet
+
+# Per-host agent settings and worktrees
+.claude/*.local.json
+.claude/worktrees/
+.cache/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store

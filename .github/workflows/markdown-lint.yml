@@ -1,0 +1,37 @@
+name: Lint Markdown
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**/*.md'
+      - '.markdownlint.json'
+      - '.github/workflows/markdown-lint.yml'
+  # Stacked PRs target other feature branches, so do not filter pull requests by base.
+  pull_request:
+    paths:
+      - '**/*.md'
+      - '.markdownlint.json'
+      - '.github/workflows/markdown-lint.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install markdownlint-cli
+        # Same version as the pre-commit hook in .pre-commit-config.yaml.
+        run: npm install -g markdownlint-cli@0.49.1
+
+      - name: Lint Markdown
+        run: markdownlint --dot '**/*.md'

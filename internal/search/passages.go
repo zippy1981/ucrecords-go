@@ -1,0 +1,304 @@
+// Package search ranks passages of the published database. It mirrors the Python module
+// ucrecords.search (union-county-records): keyword (BM25 over chunks), vector (cosine over the
+// stored embeddings) and hybrid (reciprocal rank fusion of the two).
+//
+// Every hit carries its provenance: government, source URL, page range, source sha256 and
+// character offsets. Nothing here writes to the database.
+package search
+
+import (
+	"database/sql"
+	"encoding/binary"
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Modes a passage search can run in.
+const (
+	ModeKeyword = "keyword"
+	ModeVector  = "vector"
+	ModeHybrid  = "hybrid"
+)
+
+const (
+	rrfK       = 60 // reciprocal rank fusion constant, as in the Python module
+	candidates = 50 // how many ranked candidates each mode contributes before fusion
+)
+
+// Passage is one ranked chunk with its document's provenance.
+type Passage struct {
+	ChunkID     string
+	Government  string
+	Body        string
+	Kind        string
+	MeetingDate sql.NullString
+	SourceURL   string
+	Ext         string
+	SHA256      string
+	PageStart   int
+	PageEnd     int
+	CharStart   int
+	CharEnd     int
+	Text        string
+	Score       float64
+	MatchedBy   string // "keyword", "vector" or "keyword+vector"
+}
+
+// Citation is the source link with its page range, content address and character span.
+func (p Passage) Citation() string {
+	anchor := ""
+	if p.Ext == "pdf" {
+		anchor = fmt.Sprintf("#page=%d", p.PageStart)
+	}
+	pages := fmt.Sprintf("p.%d", p.PageStart)
+	if p.PageStart != p.PageEnd {
+		pages = fmt.Sprintf("pp.%d-%d", p.PageStart, p.PageEnd)
+	}
+	return fmt.Sprintf("%s%s (%s, sha256:%s, chars %d-%d)",
+		p.SourceURL, anchor, pages, prefix(p.SHA256, 12), p.CharStart, p.CharEnd)
+}
+
+// Options controls one passage search.
+type Options struct {
+	Mode       string    // ModeKeyword (default), ModeVector or ModeHybrid
+	QueryVec   []float64 // required for vector and hybrid
+	Model      string    // embedding model whose vectors to compare with; required for vector and hybrid
+	Government string    // only this government id; empty for all
+	Limit      int       // passages to return
+}
+
+// wordPattern matches the runs of letters, digits and underscores that count as words.
+// Python's \w is Unicode-aware, so letters and digits are spelled out here.
+var wordPattern = regexp.MustCompile(`[\p{L}\p{N}_]+`)
+
+// FTSQuery quotes each word so punctuation in user input cannot break FTS5 syntax. Words are
+// joined with OR, as the Python module does.
+func FTSQuery(text string) string {
+	words := wordPattern.FindAllString(text, -1)
+	if len(words) == 0 {
+		return `""`
+	}
+	quoted := make([]string, len(words))
+	for i, w := range words {
+		quoted[i] = `"` + w + `"`
+	}
+	return strings.Join(quoted, " OR ")
+}
+
+// Passages runs a passage search over the chunks of an opened database.
+func Passages(db *sql.DB, query string, opts Options) ([]Passage, error) {
+	mode := opts.Mode
+	if mode == "" {
+		mode = ModeKeyword
+	}
+	if mode != ModeKeyword && mode != ModeVector && mode != ModeHybrid {
+		return nil, fmt.Errorf("unknown mode %q", mode)
+	}
+	if mode != ModeKeyword && (len(opts.QueryVec) == 0 || opts.Model == "") {
+		return nil, fmt.Errorf("%s search needs a query vector and a model", mode)
+	}
+
+	rankings := map[string][]string{}
+	var order []string // rankings in a fixed order, so ties resolve the same way every run
+	if mode == ModeKeyword || mode == ModeHybrid {
+		ids, err := keywordRanking(db, query)
+		if err != nil {
+			return nil, err
+		}
+		rankings[ModeKeyword] = ids
+		order = append(order, ModeKeyword)
+	}
+	if mode == ModeVector || mode == ModeHybrid {
+		ids, err := vectorRanking(db, opts.QueryVec, opts.Model)
+		if err != nil {
+			return nil, err
+		}
+		rankings[ModeVector] = ids
+		order = append(order, ModeVector)
+	}
+
+	scores, matched, ids := fuse(rankings, order)
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+
+	var out []Passage
+	seenDocs := map[string]bool{}
+	for _, id := range ids {
+		p, err := loadPassage(db, id)
+		if err != nil {
+			return nil, err
+		}
+		if p == nil || (opts.Government != "" && p.Government != opts.Government) {
+			continue
+		}
+		// One passage per source document: the best-ranked chunk wins, so a minutes file that
+		// matches in many chunks does not fill the limit on its own.
+		if seenDocs[p.SHA256] {
+			continue
+		}
+		seenDocs[p.SHA256] = true
+		p.Score = scores[id]
+		p.MatchedBy = matched[id]
+		out = append(out, *p)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func keywordRanking(db *sql.DB, query string) ([]string, error) {
+	rows, err := db.Query(
+		`SELECT c.id FROM chunks_fts
+		 JOIN chunks c ON c.rowid = chunks_fts.rowid
+		 WHERE chunks_fts MATCH ?
+		 ORDER BY bm25(chunks_fts) LIMIT ?`,
+		FTSQuery(query), candidates,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("keyword search: %w", err)
+	}
+	defer rows.Close()
+	return scanIDs(rows)
+}
+
+// vectorRanking scores every stored vector for the model by cosine similarity with the query.
+// The Python module uses sqlite-vec when it is loaded; this port always scans, which gives the
+// same ranking and needs no extension.
+func vectorRanking(db *sql.DB, query []float64, model string) ([]string, error) {
+	rows, err := db.Query(`SELECT chunk_id, embedding FROM chunk_embeddings WHERE model = ?`, model)
+	if err != nil {
+		return nil, fmt.Errorf("vector search: %w", err)
+	}
+	defer rows.Close()
+
+	type scored struct {
+		id    string
+		score float64
+	}
+	var all []scored
+	for rows.Next() {
+		var id string
+		var blob []byte
+		if err := rows.Scan(&id, &blob); err != nil {
+			return nil, err
+		}
+		vec, err := fromBlob(blob)
+		if err != nil {
+			return nil, fmt.Errorf("chunk %s: %w", id, err)
+		}
+		if len(vec) != len(query) {
+			return nil, fmt.Errorf("query has %d dimensions, stored vectors have %d", len(query), len(vec))
+		}
+		all = append(all, scored{id, cosine(query, vec)})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(all, func(i, j int) bool {
+		if all[i].score != all[j].score {
+			return all[i].score > all[j].score
+		}
+		return all[i].id > all[j].id // ties: larger id first, as the Python tuple sort does
+	})
+	if len(all) > candidates {
+		all = all[:candidates]
+	}
+	ids := make([]string, len(all))
+	for i, s := range all {
+		ids[i] = s.id
+	}
+	return ids, nil
+}
+
+// fuse combines rankings with reciprocal rank fusion. It returns each chunk's fused score, the
+// rankings it appeared in, and the chunk ids sorted best first.
+func fuse(rankings map[string][]string, order []string) (map[string]float64, map[string]string, []string) {
+	scores := map[string]float64{}
+	matched := map[string]string{}
+	var first []string
+	for _, name := range order {
+		for rank, id := range rankings[name] {
+			if _, seen := scores[id]; !seen {
+				first = append(first, id)
+			}
+			scores[id] += 1.0 / float64(rrfK+rank+1)
+			if matched[id] == "" {
+				matched[id] = name
+			} else {
+				matched[id] += "+" + name
+			}
+		}
+	}
+	sort.SliceStable(first, func(i, j int) bool { return scores[first[i]] > scores[first[j]] })
+	return scores, matched, first
+}
+
+func loadPassage(db *sql.DB, chunkID string) (*Passage, error) {
+	var p Passage
+	err := db.QueryRow(
+		`SELECT d.government_id, d.body, d.kind, d.meeting_date, d.source_url, d.ext,
+		        d.sha256, c.page_start, c.page_end, c.char_start, c.char_end, c.chunk_text
+		 FROM chunks c JOIN documents d ON d.sha256 = c.document_sha256
+		 WHERE c.id = ?`, chunkID,
+	).Scan(&p.Government, &p.Body, &p.Kind, &p.MeetingDate, &p.SourceURL, &p.Ext,
+		&p.SHA256, &p.PageStart, &p.PageEnd, &p.CharStart, &p.CharEnd, &p.Text)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.ChunkID = chunkID
+	return &p, nil
+}
+
+func scanIDs(rows *sql.Rows) ([]string, error) {
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// fromBlob decodes little-endian float32 values, the layout the pipeline stores.
+func fromBlob(blob []byte) ([]float64, error) {
+	if len(blob)%4 != 0 {
+		return nil, fmt.Errorf("embedding blob is %d bytes, not a multiple of 4", len(blob))
+	}
+	out := make([]float64, len(blob)/4)
+	for i := range out {
+		out[i] = float64(math.Float32frombits(binary.LittleEndian.Uint32(blob[i*4:])))
+	}
+	return out, nil
+}
+
+func cosine(a, b []float64) float64 {
+	var dot, na, nb float64
+	for i := range a {
+		dot += a[i] * b[i]
+		na += a[i] * a[i]
+		nb += b[i] * b[i]
+	}
+	if na == 0 || nb == 0 {
+		return 0
+	}
+	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+}
+
+// prefix returns at most n bytes of s. Hashes are ASCII, so this never splits a character.
+func prefix(s string, n int) string {
+	if len(s) < n {
+		return s
+	}
+	return s[:n]
+}

@@ -1,0 +1,22 @@
+# Synthetic registry for tests. Not the real sources.yaml.
+governments:
+  - id: example-town
+    name: Township of Example
+    type: township
+    platform: civicplus_agendacenter
+    status: working
+    index_url: https://example.org/AgendaCenter
+    verify: true
+  - id: example-city
+    name: City of Sample
+    type: city
+    platform: wordpress
+    status: working
+    index_url: https://example.org/city/archive
+  - id: example-borough
+    name: Borough of Sample
+    type: borough
+    platform: custom
+    status: planned
+    notes: |
+      Not collected yet.

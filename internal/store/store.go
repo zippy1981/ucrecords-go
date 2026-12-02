@@ -1,0 +1,53 @@
+// Package store opens the published ucrecords SQLite database for reading only.
+//
+// The database is built by the Python pipeline (union-county-records, `ucrecords serve`).
+// This package never creates, migrates or writes it: a missing file is an error, not a new
+// empty database, and the connection refuses writes at the SQLite level as well.
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+
+	_ "modernc.org/sqlite" // pure-Go SQLite driver with FTS5; no cgo
+)
+
+// ErrNoDatabase means the database file is absent or empty.
+var ErrNoDatabase = errors.New("no database")
+
+// Open opens an existing database read-only. It fails without creating anything when the
+// file is missing or empty.
+func Open(path string) (*sql.DB, error) {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return nil, fmt.Errorf("%w at %s; build it with `ucrecords serve` first", ErrNoDatabase, path)
+	}
+	// query_only is set per connection, so it holds for every connection the pool opens.
+	db, err := sql.Open("sqlite", path+"?_pragma=query_only(1)")
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return db, nil
+}
+
+// RequireTable returns an error unless the named table exists. The published database is
+// built by an older or newer pipeline in some checkouts, so each command checks what it reads.
+func RequireTable(db *sql.DB, name string) error {
+	var count int
+	err := db.QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name,
+	).Scan(&count)
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return fmt.Errorf("the database has no %s table; rebuild it with `ucrecords serve`", name)
+	}
+	return nil
+}

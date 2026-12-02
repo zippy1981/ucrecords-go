@@ -1,0 +1,113 @@
+# Release: when a tag v* or pre-release-* is pushed (pre-release-* is marked as a prerelease), run the
+# tests, build the binaries for Linux (x86_64, arm64), Windows and macOS (arm64), smoke-test each one on
+# its own platform, and attach them to a GitHub release.
+name: Release
+
+on:
+  push:
+    tags: ["v*", "pre-release-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make lint
+      - run: go test -race ./...
+
+  binaries:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+            ext: ""
+            archive: tar
+          - os: ubuntu-24.04-arm
+            name: linux-arm64
+            ext: ""
+            archive: tar
+          - os: windows-latest
+            name: windows-x86_64
+            ext: ".exe"
+            archive: zip
+          - os: macos-latest
+            name: macos-arm64
+            ext: ""
+            archive: tar
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build binary
+        shell: bash
+        run: |
+          go build -trimpath -ldflags "-s -w -X github.com/zippy1981/ucrecords-go/internal/cli.Version=${GITHUB_REF_NAME}" \
+            -o "dist/ucr${{ matrix.ext }}" ./cmd/ucr
+      - name: Smoke test
+        shell: bash
+        run: |
+          exe_abs="$(pwd)/dist/ucr${{ matrix.ext }}"
+          "${exe_abs}" help > /dev/null
+          version="$("${exe_abs}" version)"
+          echo "$version"
+          echo "$version" | grep -q "${GITHUB_REF_NAME}" || { echo "version is not stamped"; exit 1; }
+          # A read command with no database must fail with a plain message and create nothing.
+          set +e
+          out="$(cd "${RUNNER_TEMP}" && "${exe_abs}" search "bike lane" --db ./absent.sqlite 2>&1)"
+          code=$?
+          set -e
+          echo "$out"
+          [ "$code" = 1 ] || { echo "expected exit 1, got $code"; exit 1; }
+          echo "$out" | grep -q "no database" || { echo "missing-database message not shown"; exit 1; }
+          [ ! -e "${RUNNER_TEMP}/absent.sqlite" ] || { echo "the database file was created"; exit 1; }
+          echo "smoke test passed: $exe_abs"
+      - name: Archive (Unix)
+        if: matrix.archive == 'tar'
+        run: tar -czf "ucr-${GITHUB_REF_NAME}-${{ matrix.name }}.tar.gz" -C dist "ucr${{ matrix.ext }}"
+      - name: Archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: Compress-Archive -Path dist/ucr.exe -DestinationPath "ucr-$env:GITHUB_REF_NAME-${{ matrix.name }}.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.name }}
+          path: ucr-*
+
+  publish:
+    needs: binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: binary-*
+          path: assets
+          merge-multiple: true
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in pre-release-*) pre="--prerelease" ;; esac
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --generate-notes $pre
+          gh release upload "$GITHUB_REF_NAME" assets/* --clobber
