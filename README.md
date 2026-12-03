@@ -2,9 +2,9 @@
 
 [![ci](https://github.com/zippy1981/ucrecords-go/actions/workflows/ci.yml/badge.svg)](https://github.com/zippy1981/ucrecords-go/actions/workflows/ci.yml) [![Lint Markdown](https://github.com/zippy1981/ucrecords-go/actions/workflows/markdown-lint.yml/badge.svg)](https://github.com/zippy1981/ucrecords-go/actions/workflows/markdown-lint.yml) [![codeql](https://github.com/zippy1981/ucrecords-go/actions/workflows/codeql.yml/badge.svg)](https://github.com/zippy1981/ucrecords-go/actions/workflows/codeql.yml) [![release](https://github.com/zippy1981/ucrecords-go/actions/workflows/release.yml/badge.svg)](https://github.com/zippy1981/ucrecords-go/actions/workflows/release.yml)
 
-`ucr` is a read-only command line for the public records of Union County, NJ and its municipalities. It searches the published database and reports on meeting dates, with citations back to the source file and page.
+`ucr` is a command line self contained search index for the public records of Union County, NJ and its municipalities. It searches a sqlite index of the published database and reports on meeting dates, with citations back to the source file and page.
 
-It does only the read side. The Python pipeline in [union-county-records](https://github.com/zippy1981/union-county-records) collects, extracts, embeds and builds the database. `ucr` opens that database read-only, so it cannot change it, and it never creates one.
+The database is built by a currently private github project written in python. The sqlite file contains vectors created with `nomic-embed-text:v1.5`. If you run that model locally with [ollama](https://ollama.com/), you can do a vector search. Otherwise you are limited to hybrid search.
 
 ## Install
 
@@ -19,8 +19,6 @@ go install github.com/zippy1981/ucrecords-go/cmd/ucr@v0.1.0     # or a release
 
 This puts `ucr` in `$(go env GOPATH)/bin` (`%USERPROFILE%\go\bin` on Windows). Add that folder to your `PATH` if `ucr` is not found.
 
-About `go get`: since Go 1.17 `go get` does not install commands. It adds a module to the `go.mod` of a project. Use `go install`, as above, to get the `ucr` command. The packages here are under `internal/`, so other modules cannot import them; `go get` is not useful for using this code as a library.
-
 To build from a checkout instead:
 
 ```sh
@@ -30,7 +28,7 @@ make build      # writes bin/ucr
 
 ## Quick start
 
-Get the database with `ucr update`, or build it with the Python pipeline. `ucr` reads `~/.ucrecords/data/ucrecords.sqlite` by default (`%USERPROFILE%\.ucrecords\data\ucrecords.sqlite` on Windows). If that file is missing, `ucr` offers to download it. Pass `--db` to use another file.
+The database will install the first time you run it.
 
 ```sh
 ucr update                                  # download the published database
