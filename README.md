@@ -2,13 +2,13 @@
 
 [![ci](https://github.com/zippy1981/ucrecords-go/actions/workflows/ci.yml/badge.svg)](https://github.com/zippy1981/ucrecords-go/actions/workflows/ci.yml) [![Lint Markdown](https://github.com/zippy1981/ucrecords-go/actions/workflows/markdown-lint.yml/badge.svg)](https://github.com/zippy1981/ucrecords-go/actions/workflows/markdown-lint.yml) [![codeql](https://github.com/zippy1981/ucrecords-go/actions/workflows/codeql.yml/badge.svg)](https://github.com/zippy1981/ucrecords-go/actions/workflows/codeql.yml) [![release](https://github.com/zippy1981/ucrecords-go/actions/workflows/release.yml/badge.svg)](https://github.com/zippy1981/ucrecords-go/actions/workflows/release.yml)
 
-`ucr` is a read-only command line for the public records of Union County, NJ and its municipalities. It searches the published database and reports on meeting dates, with citations back to the source file and page.
+`ucr` is a command line self contained search index for the public records of Union County, NJ and its municipalities. It searches a sqlite index of the published database and reports on meeting dates, with citations back to the source file and page.
 
-It does only the read side. The Python pipeline in [union-county-records](https://github.com/zippy1981/union-county-records) collects, extracts, embeds and builds the database. `ucr` opens that database read-only, so it cannot change it, and it never creates one.
+The database is built by a currently private github project written in python. The sqlite file contains vectors created with `nomic-embed-text:v1.5`. If you run that model locally with [ollama](https://ollama.com/), you can do a vector search. Otherwise you are limited to hybrid search.
 
 ## Quick start
 
-Build the database with the Python pipeline first. The Python pipeline writes `data/ucrecords.sqlite` in its repository. `ucr` reads `~/.ucrecords/data/ucrecords.sqlite` by default (`%USERPROFILE%\.ucrecords\data\ucrecords.sqlite` on Windows), so copy the file there or pass `--db`:
+The database will install the first time you run it.
 
 ```sh
 go install github.com/zippy1981/ucrecords-go/cmd/ucr@latest
@@ -50,20 +50,6 @@ Each `ask` result shows the government, body, date, page range, a score, the sou
 | `sources.yaml` | `--sources` | `UCR_SOURCES` | `sources.yaml` |
 
 The defaults match the pinned values in the Python project's `config.toml`. If that file changes, pass the new values.
-
-## Relation to the Python tool
-
-The Python tool is the reference. On a real database build, the keyword and hybrid `ask` results and the report summary matched the Python output exactly, including scores, offsets and text. The other commands are covered by tests but have not been compared that way yet.
-
-| Python (`ucrecords`) | Go (`ucr`) | Notes |
-| --- | --- | --- |
-| `search` | `search` | Same FTS5 query. |
-| `ask -m keyword` | `ask -m keyword` | Same ranking and output. |
-| `ask -m vector` / `hybrid` | `ask -m vector` / `hybrid` | The Go port scans the stored embeddings. The Python tool used its sqlite-vec index in the comparison above, and the rankings matched. |
-| `report meetings` | `report meetings` | Same rows and summary. |
-| `governments` | `governments` | Lists `sources.yaml` only. The Python tool also reports which towns have a collection adapter; that is not ported. |
-
-Not ported, because they write or run the pipeline: `collect`, `extract`, `ocr-pdf`, `embed` (including `--status`), `serve`, `eval`, `sources`, `doctor`, `verify-embeddings` and `mcp`. Use the Python tool for these.
 
 ## Development
 
