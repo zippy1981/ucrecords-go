@@ -1,9 +1,25 @@
 name: ci
 
+# Runs only when Go code, the module files, the Makefile or this workflow change. A change to
+# Markdown or other files does not start it.
 on:
   pull_request:
+    paths:
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'Makefile'
+      - 'internal/**'
+      - '.github/workflows/ci.yml'
   push:
     branches: [main]
+    paths:
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'Makefile'
+      - 'internal/**'
+      - '.github/workflows/ci.yml'
 
 permissions:
   contents: read
