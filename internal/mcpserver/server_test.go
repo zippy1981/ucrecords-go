@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -13,13 +15,14 @@ import (
 	"github.com/zippy1981/ucrecords-go/internal/storetest"
 )
 
+const sources = "../governments/testdata/sources.yaml"
+
 // connect runs a server with cfg and returns a client session to it.
 func connect(t *testing.T, cfg Config) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
 	serverT, clientT := mcp.NewInMemoryTransports()
-	server := New(cfg)
-	go func() { _ = server.Run(ctx, serverT) }()
+	go func() { _ = New(cfg).Run(ctx, serverT) }()
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
 	session, err := client.Connect(ctx, clientT, nil)
 	if err != nil {
@@ -48,6 +51,38 @@ func call(t *testing.T, s *mcp.ClientSession, name string, args map[string]any, 
 	return res
 }
 
+// errorText is the text of a tool error.
+func errorText(res *mcp.CallToolResult) string {
+	var b strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			b.WriteString(tc.Text)
+		}
+	}
+	return b.String()
+}
+
+// ollama starts a server that lists installed models and embeds with a fixed vector.
+func fakeOllama(t *testing.T, installed ...string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			var models []map[string]string
+			for _, n := range installed {
+				models = append(models, map[string]string{"name": n})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": models})
+		case "/api/embed":
+			_ = json.NewEncoder(w).Encode(map[string]any{"embeddings": [][]float64{{1, 0, 0}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 func toolNames(t *testing.T, s *mcp.ClientSession) []string {
 	t.Helper()
 	list, err := s.ListTools(context.Background(), nil)
@@ -58,105 +93,176 @@ func toolNames(t *testing.T, s *mcp.ClientSession) []string {
 	for _, tool := range list.Tools {
 		names = append(names, tool.Name)
 	}
+	sort.Strings(names)
 	return names
 }
 
-func TestDefaultModeOffersOnlyTheReadOnlyTools(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: "../governments/testdata/sources.yaml"})
-	got := toolNames(t, s)
-	sort.Strings(got)
-	if strings.Join(got, ",") != "list_governments,search_passages" {
-		t.Errorf("tools = %v, want the two read-only tools", got)
+func TestDefaultToolsAreTheReadOnlyOnes(t *testing.T) {
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	got := strings.Join(toolNames(t, s), ",")
+	if got != "list_governments,report_meetings,search_passages" {
+		t.Errorf("tools = %s", got)
 	}
 }
 
-func TestAdminModeAddsTheAdminReads(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: "../governments/testdata/sources.yaml", Admin: true})
-	names := toolNames(t, s)
-	for _, want := range []string{"minutes_status", "get_document"} {
-		if !strings.Contains(strings.Join(names, ","), want) {
-			t.Errorf("%s missing from %v", want, names)
+func TestAdminAddsTheAdminReadsAndNeverAnUpdate(t *testing.T) {
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, Admin: true})
+	got := strings.Join(toolNames(t, s), ",")
+	if got != "get_document,list_governments,minutes_status,report_meetings,search_passages" {
+		t.Errorf("admin tools = %s", got)
+	}
+	for _, name := range toolNames(t, s) {
+		if strings.Contains(name, "update") || strings.Contains(name, "download") {
+			t.Errorf("tool %s can change the database", name)
 		}
 	}
 }
 
-func TestSearchPassagesKeywordCitesItsSource(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: "../governments/testdata/sources.yaml"})
-	var hits []Passage
-	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &hits)
-	if len(hits) != 2 {
-		t.Fatalf("got %d passages, want 2: %+v", len(hits), hits)
+func TestSearchKeywordCitesItsSource(t *testing.T) {
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	var res SearchResult
+	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword"}, &res)
+	if res.ModeUsed != "keyword" || res.Notice != nil {
+		t.Errorf("mode %q notice %v", res.ModeUsed, res.Notice)
 	}
-	for _, h := range hits {
-		if h.Citation == "" || h.SourceURL == "" || h.SHA256 == "" || h.MatchedBy != "keyword" {
-			t.Errorf("passage lacks provenance: %+v", h)
+	if len(res.Passages) != 2 {
+		t.Fatalf("got %d passages, want 2", len(res.Passages))
+	}
+	for _, p := range res.Passages {
+		if p.Citation == "" || p.SourceURL == "" || p.SHA256 == "" || p.MatchedBy != "keyword" {
+			t.Errorf("passage lacks provenance: %+v", p)
 		}
 	}
 }
 
-func TestSearchPassagesFiltersByGovernment(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: "../governments/testdata/sources.yaml"})
-	var hits []Passage
-	call(t, s, "search_passages", map[string]any{"question": "bike lane", "government": "example-city"}, &hits)
-	if len(hits) != 1 || hits[0].GovernmentID != "example-city" {
-		t.Errorf("government filter = %+v", hits)
+func TestDefaultModeIsHybridWhenTheModelIsInstalled(t *testing.T) {
+	srv := fakeOllama(t, storetest.Model)
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, OllamaURL: srv.URL, Model: storetest.Model})
+	var res SearchResult
+	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
+	if res.ModeUsed != "hybrid" || res.Notice != nil {
+		t.Errorf("mode %q notice %v; want hybrid, no notice", res.ModeUsed, res.Notice)
+	}
+	if len(res.Passages) == 0 || res.Passages[0].MatchedBy != "keyword+vector" {
+		t.Errorf("not hybrid: %+v", res.Passages)
 	}
 }
 
-func TestSearchPassagesRejectsAnUnknownMode(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: "../governments/testdata/sources.yaml"})
-	res := call(t, s, "search_passages", map[string]any{"question": "x", "mode": "fuzzy"}, nil)
-	if !res.IsError {
-		t.Error("an unknown mode was not an error")
+func TestDefaultModeRevertsToKeywordWithANotice(t *testing.T) {
+	srv := fakeOllama(t, "some-other-model:latest")
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, OllamaURL: srv.URL, Model: storetest.Model})
+	var res SearchResult
+	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
+	if res.ModeUsed != "keyword" || res.Notice == nil || !strings.Contains(*res.Notice, "reverting to keyword search") {
+		t.Fatalf("mode %q notice %v; want keyword with the revert notice", res.ModeUsed, res.Notice)
+	}
+	if len(res.Passages) == 0 || res.Passages[0].MatchedBy != "keyword" {
+		t.Errorf("not keyword: %+v", res.Passages)
 	}
 }
 
-func TestHybridUsesTheEmbeddingModel(t *testing.T) {
-	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"embeddings": [][]float64{{1, 0, 0}}})
-	}))
-	defer ollama.Close()
-	s := connect(t, Config{
-		DBPath: storetest.New(t), SourcesPath: "../governments/testdata/sources.yaml",
-		OllamaURL: ollama.URL, Model: storetest.Model,
-	})
-	var hits []Passage
-	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "hybrid"}, &hits)
-	if len(hits) == 0 || hits[0].MatchedBy != "keyword+vector" {
-		t.Errorf("hybrid hits = %+v", hits)
+func TestDefaultModeRevertsWhenNoServerAnswers(t *testing.T) {
+	srv := fakeOllama(t)
+	url := srv.URL
+	srv.Close()
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, OllamaURL: url, Model: storetest.Model})
+	var res SearchResult
+	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
+	if res.Notice == nil || !strings.Contains(*res.Notice, "no Ollama server") {
+		t.Errorf("notice = %v", res.Notice)
 	}
 }
 
-func TestListGovernments(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: "../governments/testdata/sources.yaml"})
-	var govs []Government
-	call(t, s, "list_governments", nil, &govs)
-	if len(govs) != 3 || govs[0].ID != "example-town" {
-		t.Errorf("governments = %+v", govs)
+func TestExplicitHybridWithNoModelIsAnError(t *testing.T) {
+	srv := fakeOllama(t)
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, OllamaURL: srv.URL, Model: storetest.Model})
+	res := call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "hybrid"}, nil)
+	if !res.IsError || !strings.Contains(errorText(res), "no embedding model found") {
+		t.Errorf("explicit hybrid did not fail: %q", errorText(res))
+	}
+}
+
+func TestSearchFilters(t *testing.T) {
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	var res SearchResult
+	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword", "government": "example-city"}, &res)
+	if len(res.Passages) != 1 || res.Passages[0].GovernmentID != "example-city" {
+		t.Errorf("government: %+v", res.Passages)
+	}
+	res = SearchResult{}
+	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword", "kinds": []string{"minutes"}}, &res)
+	if len(res.Passages) != 1 || res.Passages[0].Kind != "minutes" {
+		t.Errorf("kinds: %+v", res.Passages)
+	}
+	res = SearchResult{}
+	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword", "since": "2026-04-01"}, &res)
+	if len(res.Passages) != 1 || res.Passages[0].GovernmentID != "example-city" {
+		t.Errorf("since: %+v", res.Passages)
+	}
+}
+
+func TestSearchRejectsBadFilters(t *testing.T) {
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	for _, args := range []map[string]any{
+		{"question": "x", "kinds": []string{"budget"}},
+		{"question": "x", "since": "01/03/2026"},
+		{"question": "x", "mode": "fuzzy"},
+	} {
+		if res := call(t, s, "search_passages", args, nil); !res.IsError {
+			t.Errorf("%v accepted", args)
+		}
+	}
+}
+
+func TestReportMeetingsRowsAndSummary(t *testing.T) {
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	var rows ReportResult
+	call(t, s, "report_meetings", map[string]any{}, &rows)
+	if len(rows.Rows) != 3 {
+		t.Fatalf("rows = %d, want the 3 agendas and minutes", len(rows.Rows))
+	}
+	var lead *int64
+	for _, r := range rows.Rows {
+		if r.Kind == "minutes" {
+			lead = r.PostedMinusMeetingDays
+		}
+	}
+	if lead == nil || *lead != 3 {
+		t.Errorf("minutes lead time = %v, want 3", lead)
+	}
+	var sum ReportResult
+	call(t, s, "report_meetings", map[string]any{"summary": true, "government": "example-town"}, &sum)
+	if len(sum.Summary) != 1 || sum.Summary[0].GovernmentID != "example-town" || sum.Summary[0].Documents != 2 {
+		t.Errorf("summary = %+v", sum.Summary)
+	}
+}
+
+func TestListGovernmentsWorkingOnly(t *testing.T) {
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	var all, working []Government
+	call(t, s, "list_governments", nil, &all)
+	call(t, s, "list_governments", map[string]any{"working_only": true}, &working)
+	if len(all) != 3 || len(working) != 2 {
+		t.Errorf("all %d, working %d; want 3 and 2", len(all), len(working))
 	}
 }
 
 func TestMinutesStatusDaysToPost(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: "../governments/testdata/sources.yaml", Admin: true})
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, Admin: true})
 	var rows []MinutesStatus
 	call(t, s, "minutes_status", nil, &rows)
-	if len(rows) != 1 || rows[0].GovernmentID != "example-town" {
-		t.Fatalf("minutes_status = %+v", rows)
-	}
-	// Minutes for 2026-03-02, posted 2026-03-05: three days.
-	if rows[0].DaysToPost == nil || *rows[0].DaysToPost != 3 {
-		t.Errorf("days_to_post = %v, want 3", rows[0].DaysToPost)
+	if len(rows) != 1 || rows[0].DaysToPost == nil || *rows[0].DaysToPost != 3 {
+		t.Errorf("minutes_status = %+v", rows)
 	}
 }
 
-func TestGetDocumentReturnsTheRecordOrNull(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: "../governments/testdata/sources.yaml", Admin: true})
+func TestGetDocumentReturnsTheRecordOrAnEmptyObject(t *testing.T) {
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, Admin: true})
 	var rec map[string]any
 	call(t, s, "get_document", map[string]any{"sha256": "aa11" + strings.Repeat("0", 60)}, &rec)
 	if rec["government_id"] != "example-town" {
 		t.Errorf("record = %v", rec)
 	}
-	// A missing document is an empty object: the output schema of get_document is an object.
 	var none map[string]any
 	res := call(t, s, "get_document", map[string]any{"sha256": "nope"}, &none)
 	if res.IsError || len(none) != 0 {
@@ -164,10 +270,35 @@ func TestGetDocumentReturnsTheRecordOrNull(t *testing.T) {
 	}
 }
 
-func TestMissingDatabaseIsAToolError(t *testing.T) {
-	s := connect(t, Config{DBPath: "/nonexistent/ucrecords.sqlite", SourcesPath: "../governments/testdata/sources.yaml"})
-	res := call(t, s, "search_passages", map[string]any{"question": "x"}, nil)
-	if !res.IsError {
-		t.Error("a missing database was not reported as a tool error")
+func TestMissingDatabaseSaysHowToGetOne(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "absent.sqlite")
+	s := connect(t, Config{DBPath: path, SourcesPath: sources})
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"search_passages", map[string]any{"question": "x", "mode": "keyword"}},
+		{"report_meetings", map[string]any{}},
+	} {
+		res := call(t, s, tc.tool, tc.args, nil)
+		msg := errorText(res)
+		if !res.IsError || !strings.Contains(msg, "no database") || !strings.Contains(msg, "ucr update") {
+			t.Errorf("%s: error %q; want no database and the ucr update hint", tc.tool, msg)
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Error("a read created the database file")
+	}
+}
+
+func TestOlderSchemaSaysToReplaceIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.sqlite")
+	s := connect(t, Config{DBPath: path, SourcesPath: sources})
+	// Create an old-schema file with a documents table only.
+	createOld(t, path)
+	res := call(t, s, "report_meetings", map[string]any{}, nil)
+	if !res.IsError || !strings.Contains(errorText(res), "older schema") {
+		t.Errorf("old schema: %q", errorText(res))
 	}
 }

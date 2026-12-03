@@ -1,22 +1,26 @@
 // Package mcpserver serves the published database to Model Context Protocol clients over stdio.
-// It mirrors the read-only tools of `ucrecords mcp` in union-county-records: the default tools
-// search_passages and list_governments, and with Admin the reads minutes_status and get_document.
+// It offers the read-only commands of ucr: search (the same as ask), report meetings and the
+// governments registry. With Admin it also offers minutes_status and get_document.
 //
-// The server never writes. It never generates answers: every result is a passage or a record with
-// its source. The database is opened for each call, so a `ucr update` is picked up without a
-// restart.
+// The server never writes, never downloads and never generates answers: every result is a
+// passage or a record with its source. `ucr update` is not reachable from here. The database is
+// opened for each call, so a database replaced with `ucr update` is picked up without a restart.
 package mcpserver
 
 import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/zippy1981/ucrecords-go/internal/governments"
 	"github.com/zippy1981/ucrecords-go/internal/ollama"
+	"github.com/zippy1981/ucrecords-go/internal/report"
 	"github.com/zippy1981/ucrecords-go/internal/search"
 	"github.com/zippy1981/ucrecords-go/internal/store"
 )
@@ -31,41 +35,98 @@ type Config struct {
 	Admin       bool
 }
 
+// modelCacheTTL is how long a check for the embedding model is trusted. A server that runs for
+// hours should notice a model pulled after it started, so the answer is not kept for good.
+const modelCacheTTL = 60 * time.Second
+
 const instructions = "Public records of Union County, NJ. Results are passages and records with their " +
-	"sources; they are not generated answers. Quote the citation with any passage."
+	"sources; they are not generated answers. Quote the citation with any passage. If a result " +
+	"says the database is missing, tell the user to run `ucr update` in a terminal."
+
+// service holds the configuration and the state shared by the tool calls.
+type service struct {
+	cfg Config
+
+	mu         sync.Mutex
+	probedAt   time.Time
+	probeError string // "" when the model is available
+}
 
 // New creates the server with its tools bound to cfg.
 func New(cfg Config) *mcp.Server {
+	svc := &service{cfg: cfg}
 	server := mcp.NewServer(&mcp.Implementation{Name: "ucrecords", Version: cfg.Version},
 		&mcp.ServerOptions{Instructions: instructions})
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "search_passages",
-		Description: "Find passages relevant to a question. Each result cites its source page. " +
-			"mode: keyword (default, no model needed), vector or hybrid (need the local Ollama " +
-			"embedding model). government: a sources.yaml id, such as cranford.",
-	}, cfg.searchPassages)
+		Description: "Find passages relevant to a question, each citing its source page. The same as " +
+			"ask. mode: hybrid (default; keyword when the embedding model is not installed, with a " +
+			"notice), keyword, or vector. government: a sources.yaml id. kinds: agenda, minutes, " +
+			"attachment, resolution, ordinance, video or other. since and until: meeting dates, YYYY-MM-DD.",
+	}, svc.searchPassages)
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "report_meetings",
+		Description: "Agendas and minutes with their meeting date, posted date and the days between " +
+			"them (negative when posted before the meeting). summary: one line per government instead. " +
+			"government, since, until and missing_posted narrow the rows.",
+	}, svc.reportMeetings)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "list_governments",
-		Description: "The governments in the source registry, with platform and type.",
-	}, cfg.listGovernments)
+		Description: "The governments in the source registry, with platform and type. working_only: only those being collected.",
+	}, svc.listGovernments)
 	if cfg.Admin {
 		mcp.AddTool(server, &mcp.Tool{
 			Name:        "minutes_status",
 			Description: "Latest minutes on record per government: meeting date, when it was posted, and the days between them. posted_at is null where the source does not say.",
-		}, cfg.minutesStatus)
+		}, svc.minutesStatus)
 		mcp.AddTool(server, &mcp.Tool{
 			Name:        "get_document",
 			Description: "One document's full record, including every field collected for it. An empty object when no document has that sha256.",
-		}, cfg.getDocument)
+		}, svc.getDocument)
 	}
 	return server
 }
 
-type searchInput struct {
-	Question   string  `json:"question" jsonschema:"the question or the words to find"`
-	Mode       string  `json:"mode,omitempty" jsonschema:"keyword (default), vector or hybrid"`
-	Government *string `json:"government,omitempty" jsonschema:"a sources.yaml id, such as cranford"`
-	Limit      int     `json:"limit,omitempty" jsonschema:"passages to return, 1 to 25 (default 5)"`
+// open opens the database read-only and checks it is in the schema this tool reads. A missing
+// database is an error that says how to get one: the server never downloads on its own.
+func (s *service) open() (*sql.DB, error) {
+	db, err := store.Open(s.cfg.DBPath)
+	if err != nil {
+		if errors.Is(err, store.ErrNoDatabase) {
+			return nil, fmt.Errorf("%w. Run `ucr update` in a terminal to download the published database, "+
+				"or start the server with --db pointing at a database file", err)
+		}
+		return nil, err
+	}
+	if err := store.RequireCurrentSchema(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("%w. Run `ucr update` in a terminal to replace it", err)
+	}
+	return db, nil
+}
+
+// modelProblem returns why the embedding model cannot be used, or "" when it can. The answer is
+// cached for modelCacheTTL.
+func (s *service) modelProblem(ctx context.Context) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.probedAt.IsZero() && time.Since(s.probedAt) < modelCacheTTL {
+		return s.probeError
+	}
+	s.probeError = ollama.ModelReason(ctx, s.cfg.OllamaURL, s.cfg.Model)
+	s.probedAt = time.Now()
+	return s.probeError
+}
+
+// SearchInput is the input of search_passages.
+type SearchInput struct {
+	Question   string   `json:"question" jsonschema:"the question or the words to find"`
+	Mode       string   `json:"mode,omitempty" jsonschema:"hybrid (default), keyword or vector"`
+	Government *string  `json:"government,omitempty" jsonschema:"a sources.yaml id, such as cranford"`
+	Kinds      []string `json:"kinds,omitempty" jsonschema:"only these document kinds"`
+	Since      *string  `json:"since,omitempty" jsonschema:"meeting date on or after, YYYY-MM-DD"`
+	Until      *string  `json:"until,omitempty" jsonschema:"meeting date on or before, YYYY-MM-DD"`
+	Limit      int      `json:"limit,omitempty" jsonschema:"passages to return, 1 to 25 (default 5)"`
 }
 
 // Passage is one search result, with the same field names as the Python server.
@@ -83,13 +144,43 @@ type Passage struct {
 	MatchedBy    string  `json:"matched_by"`
 }
 
-func (c Config) searchPassages(ctx context.Context, _ *mcp.CallToolRequest, in searchInput) (*mcp.CallToolResult, []Passage, error) {
+// SearchResult is what search_passages returns. Notice is set when the mode was changed.
+type SearchResult struct {
+	ModeUsed string    `json:"mode_used"`
+	Notice   *string   `json:"notice"`
+	Passages []Passage `json:"passages"`
+}
+
+func (s *service) searchPassages(ctx context.Context, _ *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, SearchResult, error) {
+	var res SearchResult
 	mode := in.Mode
-	if mode == "" {
-		mode = search.ModeKeyword
+	explicit := mode != ""
+	if !explicit {
+		mode = search.ModeHybrid
 	}
 	if mode != search.ModeKeyword && mode != search.ModeVector && mode != search.ModeHybrid {
-		return nil, nil, fmt.Errorf("mode must be one of keyword, vector, hybrid")
+		return nil, res, fmt.Errorf("mode must be keyword, vector or hybrid, not %q", mode)
+	}
+	filters := search.Filters{Kinds: in.Kinds}
+	if in.Government != nil {
+		filters.Government = *in.Government
+	}
+	for _, k := range in.Kinds {
+		if !search.IsDocumentKind(k) {
+			return nil, res, fmt.Errorf("unknown kind %q (%s)", k, strings.Join(search.DocumentKinds, ", "))
+		}
+	}
+	if in.Since != nil {
+		if err := validDate(*in.Since); err != nil {
+			return nil, res, fmt.Errorf("since: %w", err)
+		}
+		filters.Since = *in.Since
+	}
+	if in.Until != nil {
+		if err := validDate(*in.Until); err != nil {
+			return nil, res, fmt.Errorf("until: %w", err)
+		}
+		filters.Until = *in.Until
 	}
 	limit := in.Limit
 	if limit == 0 {
@@ -97,28 +188,39 @@ func (c Config) searchPassages(ctx context.Context, _ *mcp.CallToolRequest, in s
 	}
 	limit = max(1, min(limit, 25))
 
-	opts := search.Options{Mode: mode, Model: c.Model, Limit: limit}
-	if in.Government != nil {
-		opts.Filters.Government = *in.Government
-	}
 	if mode != search.ModeKeyword {
-		vec, err := ollama.New(c.OllamaURL, c.Model).EmbedQuery(ctx, in.Question)
+		if problem := s.modelProblem(ctx); problem != "" {
+			if !explicit {
+				// Hybrid was the default: say so and run keyword search, as the CLI does.
+				notice := "no embedding model found: " + problem + "; reverting to keyword search"
+				res.Notice = &notice
+				mode = search.ModeKeyword
+			} else {
+				return nil, res, fmt.Errorf("no embedding model found: %s", problem)
+			}
+		}
+	}
+
+	opts := search.Options{Mode: mode, Model: s.cfg.Model, Filters: filters, Limit: limit}
+	if mode != search.ModeKeyword {
+		vec, err := ollama.New(s.cfg.OllamaURL, s.cfg.Model).EmbedQuery(ctx, in.Question)
 		if err != nil {
-			return nil, nil, err
+			return nil, res, err
 		}
 		opts.QueryVec = vec
 	}
 
-	db, err := c.open()
+	db, err := s.open()
 	if err != nil {
-		return nil, nil, err
+		return nil, res, err
 	}
 	defer db.Close()
 	hits, err := search.Passages(db, in.Question, opts)
 	if err != nil {
-		return nil, nil, err
+		return nil, res, err
 	}
-	out := make([]Passage, 0, len(hits))
+	res.ModeUsed = mode
+	res.Passages = make([]Passage, 0, len(hits))
 	for _, h := range hits {
 		p := Passage{
 			GovernmentID: h.Government,
@@ -136,9 +238,63 @@ func (c Config) searchPassages(ctx context.Context, _ *mcp.CallToolRequest, in s
 			d := h.MeetingDate.String
 			p.MeetingDate = &d
 		}
-		out = append(out, p)
+		res.Passages = append(res.Passages, p)
 	}
-	return nil, out, nil
+	return nil, res, nil
+}
+
+func validDate(s string) error {
+	if _, err := time.Parse("2006-01-02", s); err != nil {
+		return fmt.Errorf("%q is not a date in YYYY-MM-DD form", s)
+	}
+	return nil
+}
+
+// ReportInput is the input of report_meetings.
+type ReportInput struct {
+	Government    *string `json:"government,omitempty" jsonschema:"a sources.yaml id"`
+	Since         *string `json:"since,omitempty" jsonschema:"meeting date on or after, YYYY-MM-DD"`
+	Until         *string `json:"until,omitempty" jsonschema:"meeting date on or before, YYYY-MM-DD"`
+	MissingPosted bool    `json:"missing_posted,omitempty" jsonschema:"only documents with no posted date"`
+	Summary       bool    `json:"summary,omitempty" jsonschema:"one line per government instead of rows"`
+}
+
+// ReportResult holds the rows, or the per-government summary when summary was asked for.
+type ReportResult struct {
+	Rows    []report.Row     `json:"rows,omitempty"`
+	Summary []report.Summary `json:"summary,omitempty"`
+}
+
+func (s *service) reportMeetings(_ context.Context, _ *mcp.CallToolRequest, in ReportInput) (*mcp.CallToolResult, ReportResult, error) {
+	var res ReportResult
+	f := report.Filter{MissingPosted: in.MissingPosted}
+	if in.Government != nil {
+		f.Government = *in.Government
+	}
+	if in.Since != nil {
+		f.Since = *in.Since
+	}
+	if in.Until != nil {
+		f.Until = *in.Until
+	}
+	db, err := s.open()
+	if err != nil {
+		return nil, res, err
+	}
+	defer db.Close()
+	rows, err := report.Meetings(db, f)
+	if err != nil {
+		return nil, res, err
+	}
+	if in.Summary {
+		res.Summary = report.Summarize(rows)
+		if res.Summary == nil {
+			res.Summary = []report.Summary{}
+		}
+		return nil, res, nil
+	}
+	res.Rows = rows
+	return nil, res, nil
 }
 
 // Government is one entry of the source registry.
@@ -147,18 +303,25 @@ type Government struct {
 	Name     string `json:"name"`
 	Type     string `json:"type"`
 	Platform string `json:"platform"`
+	Status   string `json:"status"`
 }
 
-type emptyInput struct{}
+// GovernmentsInput is the input of list_governments.
+type GovernmentsInput struct {
+	WorkingOnly bool `json:"working_only,omitempty" jsonschema:"only governments with status working"`
+}
 
-func (c Config) listGovernments(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, []Government, error) {
-	all, err := governments.Load(c.SourcesPath)
+func (s *service) listGovernments(_ context.Context, _ *mcp.CallToolRequest, in GovernmentsInput) (*mcp.CallToolResult, []Government, error) {
+	all, err := governments.Load(s.cfg.SourcesPath)
 	if err != nil {
 		return nil, nil, err
 	}
+	if in.WorkingOnly {
+		all = governments.Working(all)
+	}
 	out := make([]Government, 0, len(all))
 	for _, g := range all {
-		out = append(out, Government{ID: g.ID, Name: g.Name, Type: g.Type, Platform: g.Platform})
+		out = append(out, Government{ID: g.ID, Name: g.Name, Type: g.Type, Platform: g.Platform, Status: g.Status})
 	}
 	return nil, out, nil
 }
@@ -178,8 +341,8 @@ type MinutesStatus struct {
 	Title             string  `json:"title"`
 }
 
-func (c Config) minutesStatus(_ context.Context, _ *mcp.CallToolRequest, in statusInput) (*mcp.CallToolResult, []MinutesStatus, error) {
-	db, err := c.open()
+func (s *service) minutesStatus(_ context.Context, _ *mcp.CallToolRequest, in statusInput) (*mcp.CallToolResult, []MinutesStatus, error) {
+	db, err := s.open()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -204,12 +367,11 @@ func (c Config) minutesStatus(_ context.Context, _ *mcp.CallToolRequest, in stat
 
 	out := []MinutesStatus{}
 	for rows.Next() {
-		var gov, meeting, sha, url, title sql.NullString
-		var posted sql.NullString
+		var gov, meeting, sha, url, title, posted sql.NullString
 		if err := rows.Scan(&gov, &meeting, &posted, &sha, &url, &title); err != nil {
 			return nil, nil, err
 		}
-		s := MinutesStatus{
+		st := MinutesStatus{
 			GovernmentID:      gov.String,
 			LatestMeetingDate: meeting.String,
 			SHA256:            sha.String,
@@ -218,10 +380,10 @@ func (c Config) minutesStatus(_ context.Context, _ *mcp.CallToolRequest, in stat
 		}
 		if posted.Valid {
 			p := posted.String
-			s.PostedAt = &p
+			st.PostedAt = &p
 		}
-		s.DaysToPost = daysBetween(meeting.String, posted.String)
-		out = append(out, s)
+		st.DaysToPost = daysBetween(meeting.String, posted.String)
+		out = append(out, st)
 	}
 	return nil, out, rows.Err()
 }
@@ -247,8 +409,8 @@ type documentInput struct {
 	SHA256 string `json:"sha256" jsonschema:"the document's content address"`
 }
 
-func (c Config) getDocument(_ context.Context, _ *mcp.CallToolRequest, in documentInput) (*mcp.CallToolResult, map[string]any, error) {
-	db, err := c.open()
+func (s *service) getDocument(_ context.Context, _ *mcp.CallToolRequest, in documentInput) (*mcp.CallToolResult, map[string]any, error) {
+	db, err := s.open()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -289,17 +451,4 @@ func (c Config) getDocument(_ context.Context, _ *mcp.CallToolRequest, in docume
 		}
 	}
 	return nil, record, nil
-}
-
-// open opens the database read-only and checks it is in the schema this tool reads.
-func (c Config) open() (*sql.DB, error) {
-	db, err := store.Open(c.DBPath)
-	if err != nil {
-		return nil, err
-	}
-	if err := store.RequireCurrentSchema(db); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return db, nil
 }
