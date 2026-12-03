@@ -6,17 +6,47 @@
 
 The database is built by a currently private github project written in python. The sqlite file contains vectors created with `nomic-embed-text:v1.5`. If you run that model locally with [ollama](https://ollama.com/), you can do a vector search. Otherwise you are limited to hybrid search.
 
+## Install
+
+Needs Go 1.26 or newer for the `go install` route. The release assets (Linux x86_64 and arm64, Windows x86_64, macOS arm64) are on the [releases page](https://github.com/zippy1981/ucrecords-go/releases), and a winget package is described in [packaging/winget](packaging/winget/README.md).
+
+Install the `ucr` command with `go install`:
+
+```sh
+go install github.com/zippy1981/ucrecords-go/cmd/ucr@latest     # the latest version
+go install github.com/zippy1981/ucrecords-go/cmd/ucr@v0.1.0     # or a release
+```
+
+This puts `ucr` in `$(go env GOPATH)/bin` (`%USERPROFILE%\go\bin` on Windows). Add that folder to your `PATH` if `ucr` is not found.
+
+About `go get`: since Go 1.17 `go get` does not install commands. It adds a module to the `go.mod` of a project. Use `go install`, as above, to get the `ucr` command. The packages here are under `internal/`, so other modules cannot import them; `go get` is not useful for using this code as a library.
+
+To build from a checkout instead:
+
+```sh
+git clone https://github.com/zippy1981/ucrecords-go && cd ucrecords-go
+make build      # writes bin/ucr
+```
+
 ## Quick start
 
 The database will install the first time you run it.
 
 ```sh
-go install github.com/zippy1981/ucrecords-go/cmd/ucr@latest
+ucr update                                  # download the published database
 
 ucr search "bike lane" -g cranford -l 5
 ucr ask "which council members spoke on the bike lane?" -m keyword
 ucr report meetings --summary
 ucr governments --working
+```
+
+### Updating the database
+
+`ucr update` downloads the published database and replaces the one at `--db`, or the default path. Put a checksum file next to the database, named `ucrecords.sqlite.sha256` in `sha256sum` format, and the download must match it, or the current file is kept. With no checksum file, `ucr update` warns and goes on. A download that is not a SQLite database, or not in the schema this tool reads, is refused.
+
+```sh
+ucr update --db ~/.ucrecords/data/ucrecords.sqlite --url https://ucrecords.zippysoft.us/ucrecords.sqlite
 ```
 
 Vector and hybrid search need a local [Ollama](https://ollama.com) server with the pinned model:
@@ -30,13 +60,15 @@ ucr ask "bike lane" -m hybrid -f table
 
 | Command | What it does |
 | --- | --- |
-| `ucr search <query>` | Full-text search over the page text. The query is passed to FTS5 as written, so phrases in quotes and `AND`/`OR` work. |
-| `ucr ask <question>` | Cited passages for a question. `-m keyword`, `vector` or `hybrid` (default). No answer is generated. |
-| `ucr report meetings` | One row per document with its meeting date, posted date and lead time. `--summary`, `--missing`, `--since`, `--until`, `--format table\|csv\|json\|markdown`, `-o FILE`. |
+| `ucr search <query>` | The same as `ask`, with the same options and output. |
+| `ucr ask <question>` | Cited passages for a question. `-m keyword`, `vector` or `hybrid`. With no `-m`, hybrid is used when the embedding model is installed in Ollama; otherwise `ucr` says it is reverting to keyword search. No answer is generated. |
+| `ucr report meetings` | Agendas and minutes, one row each, with meeting date, posted date, lead time, meeting type and meeting id. `--summary`, `--missing`, `--since`, `--until`, `--format table\|csv\|json\|markdown`, `-o FILE`. |
 | `ucr governments` | The governments in `sources.yaml`, with platform and status. `--working`, `--json`. |
+| `ucr update` | Download the published database over the current one (see above). |
+| `ucr mcp` | Serve the database to an MCP client over stdio (see [MCP](#mcp-ai-assistants)). |
 | `ucr version` | The build version. |
 
-Flags can come before or after the query. `-g` takes a government id, `-l` a limit, and `-f` the output format for `ask` (`list`, `table`, `json` or `csv`). Run `ucr help` for the full list.
+Flags can come before or after the query. `-g` takes a government id, `-l` a limit, `-f` the output format for `ask` and `search` (`list`, `table`, `json` or `csv`), and `-k` a document kind (repeatable: `-k minutes -k agenda`). `--since` and `--until` take meeting dates as `YYYY-MM-DD`. Filters apply before ranking. Run `ucr help` for the full list.
 
 Each `ask` result shows the government, body, date, page range, a score, the source URL with `#page=`, the sha256 prefix and the character span.
 
@@ -50,6 +82,62 @@ Each `ask` result shows the government, body, date, page range, a score, the sou
 | `sources.yaml` | `--sources` | `UCR_SOURCES` | `sources.yaml` |
 
 The defaults match the pinned values in the Python project's `config.toml`. If that file changes, pass the new values.
+
+## MCP (AI assistants)
+
+`ucr mcp` serves the database to an MCP client over stdio, so an assistant such as Claude Code or Claude Desktop can search the public records and cite the sources. It only reads. It never writes the database and never generates an answer: each result is a passage or a record with its source.
+
+Its tools:
+
+| Tool | What it returns |
+| --- | --- |
+| `search_passages(question, mode, government, limit)` | Cited passages. `mode` is `keyword` (default; no model needed), `vector` or `hybrid` (need the local Ollama model). `limit` is 1 to 25, default 5. |
+| `list_governments()` | The governments in `sources.yaml`, with name, type and platform. |
+
+With `--admin` it also offers `minutes_status` (the latest minutes per government and the days between the meeting and its posting) and `get_document` (one document's full record, including the source data). Both are reads. Admin mode shows more of the record, so enable it only for a client you trust.
+
+Register it with Claude Code. Run this once, from any folder, so the database path is absolute:
+
+```sh
+claude mcp add ucrecords -- ucr mcp --db "$HOME/.ucrecords/data/ucrecords.sqlite"
+claude mcp add ucrecords-admin -- ucr mcp --admin --db "$HOME/.ucrecords/data/ucrecords.sqlite"
+```
+
+On Windows, use the full path to the database, for example `C:\Users\you\.ucrecords\data\ucrecords.sqlite`, and leave out `--db` to use the default.
+
+For Claude Desktop, add this to `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "ucrecords": {
+      "command": "ucr",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The `ucr` command must be on the `PATH` the client sees, or give its full path. `ucr mcp` reads the database each time a tool is called, so `ucr update` takes effect without restarting the client. Until a database is in place, the tools return an error that says so. `search_passages` with `mode` `keyword` needs no Ollama server. Other modes need Ollama with the `nomic-embed-text:v1.5` model, as in the quick start.
+
+`add_document`, which adds a PDF to the index, is part of the Python tool and is not in this one: this tool does not write to the database.
+
+## Relation to the Python tool
+
+The Python tool is the reference. On a real database build, the keyword and hybrid `ask` results and the report summary matched the Python output exactly, including scores, offsets and text. The filtered keyword results (government, kind, dates) also matched the Python tool's filters. The other commands are covered by tests but have not been compared that way yet.
+
+| Python (`ucrecords`) | Go (`ucr`) | Notes |
+| --- | --- | --- |
+| `search` | `search` | The same as `ask`, with the same options and output. |
+| `ask -m keyword` | `ask -m keyword` | Same ranking and output. Filters (`-g`, `-k`, `--since`, `--until`) apply before ranking. |
+| `ask -m vector` / `hybrid` | `ask -m vector` / `hybrid` | The Go port scans the stored embeddings. The Python tool used its sqlite-vec index in the comparison above, and the rankings matched. With no `-m`, the Go port falls back to keyword search when the model is not installed. |
+| `report meetings` | `report meetings` | Same rows and summary. |
+| `mcp` | `mcp` | The read-only tools and `--admin` reads. The Python `add_document` tool, which writes, is not ported. |
+| `governments` | `governments` | Lists `sources.yaml` only. The Python tool also reports which towns have a collection adapter; that is not ported. |
+
+Only in this tool: `update` (download the published database, with checksum checks).
+
+Not ported, because they write or run the pipeline: `collect`, `extract`, `ocr-pdf`, `embed` (including `--status`), `serve`, `eval`, `sources`, `doctor`, `verify-embeddings`, and the `add_document` tool of `mcp`. Use the Python tool for these.
 
 ## Development
 

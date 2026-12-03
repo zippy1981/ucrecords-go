@@ -78,6 +78,11 @@ Usage:
   ucr report meetings [-g ID] [--since DATE] [--until DATE] [--missing] [--summary]
                       [--format table|csv|json|markdown] [-o FILE] [--db PATH]
   ucr governments [--sources PATH] [--working] [--json]
+  ucr mcp [--admin] [--db PATH] [--sources PATH]
+             serve the database to an MCP client over stdio (see the README)
+  ucr update [--db PATH] [--url URL]
+             download the published database over the current one. A checksum file
+             next to it (ucrecords.sqlite.sha256) must match, or a warning says it is missing.
   ucr version
 
 Environment (flags override these):
@@ -109,6 +114,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		code = runReport(args[1:], stdout, stderr)
 	case "governments":
 		code = runGovernments(args[1:], stdout, stderr)
+	case "update":
+		code = runUpdate(args[1:], stdout, stderr)
+	case "mcp":
+		code = runMCP(args[1:], stderr)
 	case "version", "--version":
 		fmt.Fprintln(stdout, "ucr", Version)
 		code = 0

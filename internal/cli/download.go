@@ -3,7 +3,9 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -61,14 +63,29 @@ func openDatabase(path string, explicit bool, stderr io.Writer) (*sql.DB, error)
 
 // download fetches the database into a temporary file beside dest, checks that it is a SQLite
 // database, and renames it into place. A failure leaves nothing at dest.
-func download(url, dest string, stderr io.Writer) (err error) {
-	dir := filepath.Dir(dest)
+func download(url, dest string, stderr io.Writer) error {
+	tmpPath, _, n, err := fetchDatabase(url, filepath.Dir(dest), stderr)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dest); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("save %s: %w", dest, err)
+	}
+	fmt.Fprintf(stderr, "saved %s (%d MB)\n", dest, n>>20)
+	return nil
+}
+
+// fetchDatabase downloads url into a temporary file in dir. It checks that the file is a SQLite
+// database and returns its path, its SHA-256 (lower-case hex) and its size. The caller renames or
+// removes the file; on error nothing is left behind.
+func fetchDatabase(url, dir string, stderr io.Writer) (tmpPath, sum string, size int64, err error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create %s: %w", dir, err)
+		return "", "", 0, fmt.Errorf("create %s: %w", dir, err)
 	}
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return err
+		return "", "", 0, err
 	}
 	req.Header.Set("User-Agent", "ucr/"+Version)
 	client := &http.Client{Transport: &http.Transport{
@@ -77,16 +94,16 @@ func download(url, dest string, stderr io.Writer) (err error) {
 	}}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("download %s: %w", url, err)
+		return "", "", 0, fmt.Errorf("download %s: %w", url, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s: HTTP %d", url, resp.StatusCode)
+		return "", "", 0, fmt.Errorf("download %s: HTTP %d", url, resp.StatusCode)
 	}
 
 	tmp, err := os.CreateTemp(dir, "ucrecords-download-*.part")
 	if err != nil {
-		return fmt.Errorf("create a file in %s: %w", dir, err)
+		return "", "", 0, fmt.Errorf("create a file in %s: %w", dir, err)
 	}
 	defer func() {
 		tmp.Close()
@@ -96,25 +113,22 @@ func download(url, dest string, stderr io.Writer) (err error) {
 	}()
 
 	fmt.Fprintf(stderr, "downloading %s\n", url)
+	hash := sha256.New()
 	progress := &progressWriter{total: resp.ContentLength, out: stderr}
-	n, err := io.Copy(tmp, io.TeeReader(resp.Body, progress))
+	n, err := io.Copy(io.MultiWriter(tmp, hash), io.TeeReader(resp.Body, progress))
 	if err != nil {
-		return fmt.Errorf("download %s: %w", url, err)
+		return "", "", 0, fmt.Errorf("download %s: %w", url, err)
 	}
 	if resp.ContentLength >= 0 && n != resp.ContentLength {
-		return fmt.Errorf("download %s: got %d bytes, expected %d", url, n, resp.ContentLength)
+		return "", "", 0, fmt.Errorf("download %s: got %d bytes, expected %d", url, n, resp.ContentLength)
 	}
 	if err := checkSQLite(tmp); err != nil {
-		return fmt.Errorf("download %s: %w", url, err)
+		return "", "", 0, fmt.Errorf("download %s: %w", url, err)
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return "", "", 0, err
 	}
-	if err := os.Rename(tmp.Name(), dest); err != nil {
-		return fmt.Errorf("save %s: %w", dest, err)
-	}
-	fmt.Fprintf(stderr, "saved %s (%d MB)\n", dest, n>>20)
-	return nil
+	return tmp.Name(), hex.EncodeToString(hash.Sum(nil)), n, nil
 }
 
 // checkSQLite reads the file's first bytes and reports an error unless they are the SQLite header.
