@@ -1,9 +1,20 @@
 name: codeql
 
+# Runs on code and workflow changes only, plus a weekly scan. Markdown-only changes do not start it.
 on:
   pull_request:
+    paths:
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/**'
   push:
     branches: [main]
+    paths:
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/**'
   schedule:
     - cron: '23 6 * * 1'
 
