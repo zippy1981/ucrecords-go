@@ -85,12 +85,13 @@ The defaults match the pinned values in the Python project's `config.toml`. If t
 
 `ucr mcp` serves the database to an MCP client over stdio, so an assistant such as Claude Code or Claude Desktop can search the public records and cite the sources. It only reads. It never writes the database and never generates an answer: each result is a passage or a record with its source.
 
-Its tools:
+Its tools (the search result is an object: `mode_used`, `notice`, and `passages`):
 
 | Tool | What it returns |
 | --- | --- |
-| `search_passages(question, mode, government, limit)` | Cited passages. `mode` is `keyword` (default; no model needed), `vector` or `hybrid` (need the local Ollama model). `limit` is 1 to 25, default 5. |
-| `list_governments()` | The governments in `sources.yaml`, with name, type and platform. |
+| `search_passages(question, mode, government, kinds, since, until, limit)` | Cited passages, the same as `ucr ask`. `mode` defaults to `hybrid`; when the embedding model is not installed the search runs as `keyword` and the result says so in `notice`. An explicit `hybrid` or `vector` with no model is an error. `kinds` are document kinds (`minutes`, `agenda`, …). `since` and `until` are meeting dates. `limit` is 1 to 25, default 5. |
+| `report_meetings(government, since, until, missing_posted, summary)` | Agendas and minutes with their meeting and posted dates and the days between them, as `ucr report meetings`. `summary` gives one line per government. |
+| `list_governments(working_only)` | The governments in `sources.yaml`, with name, type, platform and status. |
 
 With `--admin` it also offers `minutes_status` (the latest minutes per government and the days between the meeting and its posting) and `get_document` (one document's full record, including the source data). Both are reads. Admin mode shows more of the record, so enable it only for a client you trust.
 
@@ -116,9 +117,9 @@ For Claude Desktop, add this to `claude_desktop_config.json`:
 }
 ```
 
-The `ucr` command must be on the `PATH` the client sees, or give its full path. `ucr mcp` reads the database each time a tool is called, so `ucr update` takes effect without restarting the client. Until a database is in place, the tools return an error that says so. `search_passages` with `mode` `keyword` needs no Ollama server. Other modes need Ollama with the `nomic-embed-text:v1.5` model, as in the quick start.
+The `ucr` command must be on the `PATH` the client sees, or give its full path. `ucr mcp` reads the database each time a tool is called, so `ucr update` takes effect without restarting the client. `search_passages` in `keyword` mode needs no Ollama server; the default `hybrid` needs Ollama with the `nomic-embed-text:v1.5` model, and falls back to keyword when it is not there.
 
-`add_document`, which adds a PDF to the index, is part of the Python tool and is not in this one: this tool does not write to the database.
+There is no tool that changes the database or downloads one. If the database is missing or in an older schema, every tool returns an error that says to run `ucr update` in a terminal; the server never downloads on its own. `add_document`, which adds a PDF to the index, is part of the Python tool and is not in this one.
 
 ## Relation to the Python tool
 

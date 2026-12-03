@@ -284,7 +284,7 @@ func runPassages(name string, args []string, stdout, stderr io.Writer) int {
 
 	if !modeGiven && o.mode != search.ModeKeyword {
 		// No mode was asked for: use hybrid when the embedding model is there, else keyword.
-		if reason := missingModelReason(o.ollamaURL, o.model); reason != "" {
+		if reason := ollama.ModelReason(context.Background(), o.ollamaURL, o.model); reason != "" {
 			fmt.Fprintf(stderr, "no embedding model found: %s; reverting to keyword search\n", reason)
 			o.mode = search.ModeKeyword
 		}
@@ -320,18 +320,6 @@ func runPassages(name string, args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, text)
 	return 0
-}
-
-// missingModelReason says why the embedding model cannot be used, or returns "" when it can.
-func missingModelReason(ollamaURL, model string) string {
-	ok, err := ollama.New(ollamaURL, model).HasModel(context.Background())
-	switch {
-	case err != nil:
-		return fmt.Sprintf("no Ollama server at %s", ollamaURL)
-	case !ok:
-		return fmt.Sprintf("%s is not installed at %s", model, ollamaURL)
-	}
-	return ""
 }
 
 func runReport(args []string, stdout, stderr io.Writer) int {

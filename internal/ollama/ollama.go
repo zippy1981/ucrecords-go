@@ -114,3 +114,16 @@ func (c *Client) HasModel(ctx context.Context) (bool, error) {
 	}
 	return false, nil
 }
+
+// ModelReason says why the embedding model cannot be used, or returns "" when it can. It asks the
+// server once per call; callers that run often should cache the answer.
+func ModelReason(ctx context.Context, baseURL, model string) string {
+	ok, err := New(baseURL, model).HasModel(ctx)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("no Ollama server at %s", baseURL)
+	case !ok:
+		return fmt.Sprintf("%s is not installed at %s", model, baseURL)
+	}
+	return ""
+}
