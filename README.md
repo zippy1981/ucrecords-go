@@ -19,8 +19,6 @@ go install github.com/zippy1981/ucrecords-go/cmd/ucr@v0.1.0     # or a release
 
 This puts `ucr` in `$(go env GOPATH)/bin` (`%USERPROFILE%\go\bin` on Windows). Add that folder to your `PATH` if `ucr` is not found.
 
-About `go get`: since Go 1.17 `go get` does not install commands. It adds a module to the `go.mod` of a project. Use `go install`, as above, to get the `ucr` command. The packages here are under `internal/`, so other modules cannot import them; `go get` is not useful for using this code as a library.
-
 To build from a checkout instead:
 
 ```sh
