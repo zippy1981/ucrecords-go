@@ -1,4 +1,4 @@
--- Copied from union-county-records schema/ucrecords.sql (refactor/integer-keys). Keep in sync with the Python pipeline.
+-- Copied from union-county-records schema/ucrecords.sql (feat/query-runs, schema version 2). Keep in sync with the Python pipeline.
 -- Declarative schema for the published SQLite database (ucrecords.sqlite).
 -- Applied with sqldef:  sqlite3def --file schema/ucrecords.sql data/ucrecords.sqlite
 -- Then schema/lookups.sql is applied: it holds the static rows of the lookup tables.
@@ -166,9 +166,22 @@ CREATE VIRTUAL TABLE pages_fts USING fts5 (
 -- chunk_vectors) after loading the extension. That index is not declared here.
 -- ---------------------------------------------------------------------------
 
+-- One chunking: its size, overlap and header rule. A chunk set is stored once; every embedding run
+-- that uses it reads the same chunks. The rules are in ucrecords.chunksets.
+CREATE TABLE chunk_sets (
+    id              INTEGER PRIMARY KEY,
+    name            TEXT NOT NULL UNIQUE,   -- e.g. 'nomic-1200', 'minilm-256'
+    target_chars    INTEGER NOT NULL,       -- stored text per chunk, header and body together
+    overlap_chars   INTEGER NOT NULL,
+    header          TEXT NOT NULL,          -- the header rule: 'none' or 'meeting'
+    split           TEXT NOT NULL,          -- where a chunk may end: 'space' or 'turn-sentence-space'
+    chunker_version INTEGER NOT NULL
+);
+
 CREATE TABLE embedding_runs (
     id            INTEGER PRIMARY KEY,
     model         TEXT NOT NULL UNIQUE,     -- pinned name from config.toml, e.g. 'nomic-embed-text:v1.5'
+    chunk_set_id  INTEGER NOT NULL REFERENCES chunk_sets(id),
     dimensions    INTEGER NOT NULL,
     doc_prefix    TEXT NOT NULL,
     query_prefix  TEXT NOT NULL
@@ -176,17 +189,20 @@ CREATE TABLE embedding_runs (
 
 CREATE TABLE chunks (
     id              INTEGER PRIMARY KEY,
-    chunk_key       TEXT NOT NULL UNIQUE,   -- '<sha256>:<chunk_no zero-padded>'
+    chunk_set_id    INTEGER NOT NULL REFERENCES chunk_sets(id),
+    chunk_key       TEXT NOT NULL,          -- '<sha256>:<chunk_no zero-padded>', unique within a set
     document_id     INTEGER NOT NULL REFERENCES documents(id),
     chunk_no        INTEGER NOT NULL,
     page_start      INTEGER NOT NULL,
     page_end        INTEGER NOT NULL,
     char_start      INTEGER NOT NULL,       -- offsets into the scrubbed document text
     char_end        INTEGER NOT NULL,
-    chunk_text      TEXT NOT NULL
+    chunk_text      TEXT NOT NULL,          -- the header and the body, exactly as embedded
+    UNIQUE (chunk_set_id, chunk_key)
 );
 
 CREATE INDEX chunks_document ON chunks (document_id);
+CREATE INDEX chunks_set ON chunks (chunk_set_id);
 
 -- The model that made the vectors, and how to check it. One row per build that had embeddings.
 -- digest: Ollama's digest for the tag on the machine that embedded. canary_vector: the vector of

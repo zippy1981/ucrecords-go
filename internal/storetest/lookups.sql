@@ -1,4 +1,3 @@
--- Copied from union-county-records schema/lookups.sql (refactor/integer-keys).
 -- Static rows for the lookup tables of ucrecords.sqlite. Applied after the schema on every build
 -- (ucrecords.lookups). Every lookup table has the row -1 'Unknown': a document or meeting whose
 -- value is not known refers to -1, never to NULL.

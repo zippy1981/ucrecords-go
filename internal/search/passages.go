@@ -9,6 +9,7 @@ package search
 import (
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -103,8 +104,14 @@ func Passages(db *sql.DB, query string, opts Options) ([]Passage, error) {
 
 	rankings := map[string][]int64{}
 	var order []string // rankings in a fixed order, so ties resolve the same way every run
+	// Keyword search reads only the chunk set of the run it is asked for (the model's run). With no
+	// model, the first run's set. A database with no run is searched in full.
+	setID, hasSet, err := chunkSetFor(db, opts.Model)
+	if err != nil {
+		return nil, err
+	}
 	if mode == ModeKeyword || mode == ModeHybrid {
-		ids, err := keywordRanking(db, query, opts.Filters)
+		ids, err := keywordRanking(db, query, opts.Filters, setID, hasSet)
 		if err != nil {
 			return nil, err
 		}
@@ -152,15 +159,38 @@ func Passages(db *sql.DB, query string, opts Options) ([]Passage, error) {
 	return out, nil
 }
 
-func keywordRanking(db *sql.DB, query string, f Filters) ([]int64, error) {
+// chunkSetFor returns the chunk set of the model's run, or of the first run when model is empty.
+// ok is false when there is no such run, in which case the caller does not filter by set.
+func chunkSetFor(db *sql.DB, model string) (id int64, ok bool, err error) {
+	var row *sql.Row
+	if model != "" {
+		row = db.QueryRow(`SELECT chunk_set_id FROM embedding_runs WHERE model = ?`, model)
+	} else {
+		row = db.QueryRow(`SELECT chunk_set_id FROM embedding_runs ORDER BY id LIMIT 1`)
+	}
+	switch err := row.Scan(&id); {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, false, nil
+	case err != nil:
+		return 0, false, fmt.Errorf("embedding run: %w", err)
+	}
+	return id, true, nil
+}
+
+func keywordRanking(db *sql.DB, query string, f Filters, setID int64, hasSet bool) ([]int64, error) {
 	where, params := f.clause()
 	args := append([]any{FTSQuery(query)}, params...)
+	setClause := ""
+	if hasSet {
+		setClause = " AND c.chunk_set_id = ?"
+		args = append(args, setID)
+	}
 	args = append(args, candidates)
 	rows, err := db.Query(
 		`SELECT c.id FROM chunks_fts
 		 JOIN chunks c ON c.id = chunks_fts.rowid
 		 JOIN document_info d ON d.id = c.document_id
-		 WHERE chunks_fts MATCH ? AND `+where+`
+		 WHERE chunks_fts MATCH ? AND `+where+setClause+`
 		 ORDER BY bm25(chunks_fts) LIMIT ?`,
 		args...,
 	)

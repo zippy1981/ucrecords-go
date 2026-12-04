@@ -5,6 +5,7 @@ package storetest
 import (
 	"database/sql"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,47 @@ var lookups string
 
 // Model is the embedding model name used in the fixture, with 3 dimensions.
 const Model = "test-embed"
+
+// SchemaVersion is the schema version the fixture is built at (PRAGMA user_version). It matches
+// schema/VERSION in union-county-records.
+const SchemaVersion = 2
+
+// SmallModel and SmallSet name a second embedding run on a second chunk set, added by AddSmallSet.
+const (
+	SmallModel = "test-small"
+	SmallSet   = "minilm-256"
+)
+
+// AddSmallSet adds the second chunk set and its run to a database from New: one chunk with a header
+// on set minilm-256, embedded with SmallModel in 3 dimensions. The chunk is invented.
+func AddSmallSet(t testing.TB, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	stmts := []string{
+		`INSERT INTO chunk_sets (id, name, target_chars, overlap_chars, header, split, chunker_version) VALUES
+			(2, 'minilm-256', 768, 200, 'meeting', 'turn-sentence-space', 1)`,
+		`INSERT INTO embedding_runs (id, model, chunk_set_id, dimensions, doc_prefix, query_prefix) VALUES
+			(2, 'test-small', 2, 3, '', '')`,
+		`INSERT INTO chunks (id, chunk_set_id, chunk_key, document_id, chunk_no, page_start, page_end,
+			char_start, char_end, chunk_text) VALUES
+			(4, 2, 'SHA_BB:0000', 2, 0, 1, 1, 0, 45,
+			 'Example City | City Council | 2026-04-01 | Agenda April 1' || char(10) || 'Agenda item: bike lane ordinance, first reading.')`,
+		`INSERT INTO chunks_fts (chunks_fts) VALUES ('rebuild')`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("add small set: %v", err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO chunk_embeddings (chunk_id, embedding_run_id, embedding) VALUES (4, 2, ?)`,
+		blob([]float32{0.9, 0.1, 0})); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // blob encodes an embedding the way the pipeline stores it: float32, little-endian.
 func blob(v []float32) []byte {
@@ -51,6 +93,9 @@ func New(t testing.TB) string {
 	}
 	if _, err := db.Exec(lookups); err != nil {
 		t.Fatalf("apply lookups: %v", err)
+	}
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
+		t.Fatalf("set schema version: %v", err)
 	}
 	for _, stmt := range fixtureSQL() {
 		if _, err := db.Exec(stmt); err != nil {
@@ -118,14 +163,17 @@ var fixture = []string{
 
 	`INSERT INTO pages_fts (pages_fts) VALUES ('rebuild')`,
 
-	`INSERT INTO embedding_runs (id, model, dimensions, doc_prefix, query_prefix) VALUES
-		(1, 'test-embed', 3, 'search_document: ', 'search_query: ')`,
+	`INSERT INTO chunk_sets (id, name, target_chars, overlap_chars, header, split, chunker_version) VALUES
+		(1, 'nomic-1200', 1200, 200, 'none', 'space', 1)`,
 
-	`INSERT INTO chunks (id, chunk_key, document_id, chunk_no, page_start, page_end, char_start, char_end,
-		chunk_text) VALUES
-		(1, 'SHA_AA:0000', 1, 0, 1, 1, 0, 56, 'The committee discussed the bike lane on Main Street.'),
-		(2, 'SHA_AA:0001', 1, 1, 2, 2, 57, 90, 'Resolution adopted by roll call.'),
-		(3, 'SHA_BB:0000', 2, 0, 1, 1, 0, 45, 'Agenda item: bike lane ordinance, first reading.')`,
+	`INSERT INTO embedding_runs (id, model, chunk_set_id, dimensions, doc_prefix, query_prefix) VALUES
+		(1, 'test-embed', 1, 3, 'search_document: ', 'search_query: ')`,
+
+	`INSERT INTO chunks (id, chunk_set_id, chunk_key, document_id, chunk_no, page_start, page_end,
+		char_start, char_end, chunk_text) VALUES
+		(1, 1, 'SHA_AA:0000', 1, 0, 1, 1, 0, 56, 'The committee discussed the bike lane on Main Street.'),
+		(2, 1, 'SHA_AA:0001', 1, 1, 2, 2, 57, 90, 'Resolution adopted by roll call.'),
+		(3, 1, 'SHA_BB:0000', 2, 0, 1, 1, 0, 45, 'Agenda item: bike lane ordinance, first reading.')`,
 
 	`INSERT INTO chunks_fts (chunks_fts) VALUES ('rebuild')`,
 }
