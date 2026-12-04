@@ -3,10 +3,13 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/zippy1981/ucrecords-go/internal/storetest"
 )
 
 func TestOpenMissingFileDoesNotCreateIt(t *testing.T) {
@@ -85,4 +88,44 @@ func mustWd(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return wd
+}
+
+func TestRequireCurrentSchemaChecksTheVersion(t *testing.T) {
+	path := storetest.New(t)
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := RequireCurrentSchema(db); err != nil {
+		t.Fatalf("a fixture at the current version should pass: %v", err)
+	}
+
+	// Each wrong version is refused, and the message says which side to update.
+	writable, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writable.Close()
+	for _, tc := range []struct {
+		version int
+		want    string
+	}{
+		{0, "no schema version"},
+		{1, "schema version 1 and this ucr reads version 2"},
+		{3, "update ucr"},
+	} {
+		if _, err := writable.Exec(fmt.Sprintf("PRAGMA user_version = %d", tc.version)); err != nil {
+			t.Fatal(err)
+		}
+		fresh, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = RequireCurrentSchema(fresh)
+		fresh.Close()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("version %d: want an error containing %q, got %v", tc.version, tc.want, err)
+		}
+	}
 }

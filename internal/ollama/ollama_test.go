@@ -30,7 +30,7 @@ func TestEmbedQueryAddsPrefixAndReturnsVector(t *testing.T) {
 	if len(vec) != 3 || vec[0] != 0.5 {
 		t.Errorf("vector = %v", vec)
 	}
-	if got.Model != "nomic-embed-text:v1.5" || len(got.Input) != 1 || got.Input[0] != QueryPrefix+"bike lane" {
+	if got.Model != "nomic-embed-text:v1.5" || len(got.Input) != 1 || got.Input[0] != NomicQueryPrefix+"bike lane" {
 		t.Errorf("request = %+v", got)
 	}
 }
@@ -53,5 +53,18 @@ func TestEmbedQueryReportsUnreachableServer(t *testing.T) {
 	_, err := New(url, "m").EmbedQuery(context.Background(), "x")
 	if err == nil || !strings.Contains(err.Error(), "is it running") {
 		t.Fatalf("error = %v, want a hint to start Ollama", err)
+	}
+}
+
+// A model that is not nomic takes its query without a prefix; a nomic query carries one.
+func TestQueryPrefixFollowsTheModel(t *testing.T) {
+	if got := QueryPrefixFor("all-minilm"); got != "" {
+		t.Errorf("all-minilm: want no prefix, got %q", got)
+	}
+	if got := QueryPrefixFor("nomic-embed-text:v1.5"); got != NomicQueryPrefix {
+		t.Errorf("nomic: want %q, got %q", NomicQueryPrefix, got)
+	}
+	if New("http://x", "all-minilm").QueryPrefix != "" {
+		t.Error("the client for all-minilm should carry no prefix")
 	}
 }
