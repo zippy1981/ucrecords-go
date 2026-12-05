@@ -57,11 +57,28 @@ func RequireTable(db *sql.DB, name string) error {
 	return nil
 }
 
-// RequireCurrentSchema returns an error for a database built before the integer-key schema. That
-// schema is the one this tool reads: it has the document_info view and integer chunk ids.
+// SchemaVersion is the schema version this tool reads. It is the number in schema/VERSION of
+// union-county-records, stored in the database as PRAGMA user_version.
+const SchemaVersion = 2
+
+// RequireCurrentSchema returns an error unless the database is at the schema version this tool reads.
+// A database built before the version stamp has no version (0), and one from a newer build has a
+// higher number; both say which side to update.
 func RequireCurrentSchema(db *sql.DB) error {
 	if err := RequireTable(db, "document_info"); err != nil {
 		return fmt.Errorf("the database is in an older schema (no document_info view); rebuild it with a current `ucrecords serve`")
+	}
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("read the schema version: %w", err)
+	}
+	switch {
+	case version == 0:
+		return fmt.Errorf("the database has no schema version (built before version %d); rebuild it with `ucrecords serve`", SchemaVersion)
+	case version < SchemaVersion:
+		return fmt.Errorf("the database is schema version %d and this ucr reads version %d; rebuild it with `ucrecords serve`", version, SchemaVersion)
+	case version > SchemaVersion:
+		return fmt.Errorf("the database is schema version %d and this ucr reads version %d; update ucr", version, SchemaVersion)
 	}
 	return nil
 }

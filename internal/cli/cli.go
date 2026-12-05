@@ -5,6 +5,7 @@ package cli
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,10 +30,11 @@ var Version = "dev"
 // Defaults match the pinned values in union-county-records config.toml. Override them with
 // the environment variables or the flags.
 const (
-	dataDirName      = ".ucrecords"
-	defaultOllamaURL = "http://127.0.0.1:11434"
-	defaultModel     = "nomic-embed-text:v1.5"
-	defaultSources   = "sources.yaml"
+	dataDirName       = ".ucrecords"
+	defaultOllamaURL  = "http://127.0.0.1:11434"
+	defaultModel      = "nomic-embed-text:v1.5"
+	defaultSmallModel = "all-minilm"
+	defaultSources    = "sources.yaml"
 )
 
 // dbDefaultHelp describes where the database is looked for by default, on each platform.
@@ -198,6 +200,7 @@ type passageOptions struct {
 	dbPath     string
 	ollamaURL  string
 	model      string
+	smallModel string
 	mode       string
 	format     string
 	government string
@@ -217,6 +220,8 @@ func runPassages(name string, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.ollamaURL, "ollama-url", envOr("UCR_OLLAMA_URL", defaultOllamaURL),
 		"Ollama server for vector and hybrid search")
 	fs.StringVar(&o.model, "model", envOr("UCR_MODEL", defaultModel), "embedding model name")
+	fs.StringVar(&o.smallModel, "small-model", envOr("UCR_SMALL_MODEL", defaultSmallModel),
+		"the small embedding model, used when the default model is not available and the database has its run")
 	fs.StringVar(&o.mode, "m", "", "keyword, vector or hybrid (default hybrid; keyword when no embedding model is found)")
 	fs.StringVar(&o.mode, "mode", "", "keyword, vector or hybrid")
 	fs.StringVar(&o.government, "g", "", "only documents from this government id (sources.yaml)")
@@ -283,10 +288,18 @@ func runPassages(name string, args []string, stdout, stderr io.Writer) int {
 	}
 
 	if !modeGiven && o.mode != search.ModeKeyword {
-		// No mode was asked for: use hybrid when the embedding model is there, else keyword.
+		// No mode was asked for: use hybrid when an embedding model is there, else keyword. With no
+		// model named, the small run is the fallback when the database has it and its model answers.
+		modelGiven := flagSet(fs, "model") || os.Getenv("UCR_MODEL") != ""
 		if reason := ollama.ModelReason(context.Background(), o.ollamaURL, o.model); reason != "" {
-			fmt.Fprintf(stderr, "no embedding model found: %s; reverting to keyword search\n", reason)
-			o.mode = search.ModeKeyword
+			if !modelGiven && runInDatabase(db, o.smallModel) &&
+				ollama.ModelReason(context.Background(), o.ollamaURL, o.smallModel) == "" {
+				fmt.Fprintf(stderr, "default model not available (%s); using the small run %s\n", reason, o.smallModel)
+				o.model = o.smallModel
+			} else {
+				fmt.Fprintf(stderr, "no embedding model found: %s; reverting to keyword search\n", reason)
+				o.mode = search.ModeKeyword
+			}
 		}
 	}
 
@@ -442,4 +455,11 @@ func runGovernments(args []string, stdout, stderr io.Writer) int {
 
 func marshalJSON(v any) (string, error) {
 	return jsonout.Indent(v)
+}
+
+// runInDatabase reports whether the database has an embedding run for the model.
+func runInDatabase(db *sql.DB, model string) bool {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM embedding_runs WHERE model = ?`, model).Scan(&n)
+	return err == nil && n > 0
 }

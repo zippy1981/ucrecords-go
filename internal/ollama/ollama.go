@@ -13,23 +13,36 @@ import (
 	"time"
 )
 
-// QueryPrefix is the prefix nomic-embed-text expects on a query. It matches
-// embedding_query_prefix in union-county-records config.toml. Other models need another value.
-const QueryPrefix = "search_query: "
+// NomicQueryPrefix is the prefix nomic-embed-text expects on a query. It matches
+// embedding_query_prefix in union-county-records config.toml.
+const NomicQueryPrefix = "search_query: "
+
+// QueryPrefixFor returns the prefix a model expects on a query. The models named in the pipeline's
+// config are listed here; any other model takes its query as it is (for example all-MiniLM).
+// Matching the pipeline's prefix matters: a wrong prefix ranks every query wrongly.
+func QueryPrefixFor(model string) string {
+	if strings.HasPrefix(model, "nomic-embed-text") {
+		return NomicQueryPrefix
+	}
+	return ""
+}
 
 // Client talks to one Ollama server.
 type Client struct {
-	BaseURL string
-	Model   string
-	HTTP    *http.Client
+	BaseURL     string
+	Model       string
+	QueryPrefix string
+	HTTP        *http.Client
 }
 
-// New returns a client with a timeout suited to a single short query.
+// New returns a client with a timeout suited to a single short query. The query prefix is the
+// model's (see QueryPrefixFor).
 func New(baseURL, model string) *Client {
 	return &Client{
-		BaseURL: strings.TrimRight(baseURL, "/"),
-		Model:   model,
-		HTTP:    &http.Client{Timeout: 60 * time.Second},
+		BaseURL:     strings.TrimRight(baseURL, "/"),
+		Model:       model,
+		QueryPrefix: QueryPrefixFor(model),
+		HTTP:        &http.Client{Timeout: 60 * time.Second},
 	}
 }
 
@@ -42,9 +55,9 @@ type embedResponse struct {
 	Embeddings [][]float64 `json:"embeddings"`
 }
 
-// EmbedQuery returns the vector for a question, with the query prefix applied.
+// EmbedQuery returns the vector for a question, with the model's query prefix applied.
 func (c *Client) EmbedQuery(ctx context.Context, question string) ([]float64, error) {
-	body, err := json.Marshal(embedRequest{Model: c.Model, Input: []string{QueryPrefix + question}})
+	body, err := json.Marshal(embedRequest{Model: c.Model, Input: []string{c.QueryPrefix + question}})
 	if err != nil {
 		return nil, err
 	}
