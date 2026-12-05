@@ -45,5 +45,6 @@ fails, report it with the agent's message and do not start the steps that depend
 - A step that adds a command or changes output needs tests first, and a parity check against the
   Python tool where one exists.
 - A step that changes what is shown about people, places or addresses needs `privacy-reviewer`.
+- A step that changes how a name, an id, a kind or an address is matched needs the case and accent rules in the plan (`docs/case-and-accents.md`), with the corpus or the parity check that proves it.
 - A step that changes agents, skills or `CLAUDE.md` needs `governance`.
 - Prefer the smallest change that meets the goal. Say what you did not include and why.

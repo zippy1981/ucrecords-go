@@ -126,6 +126,18 @@ PYEOF
 sha256sum -c "$SCRATCH/db.sha256"
 ```
 
+## 6. Case and accent variants
+
+A user-typed value must give the same result whatever its case and accents. For the government filter, compare the plain value with an upper-case and an accented form, through the Go tool, and check the results are the same as the plain form:
+
+```sh
+for g in cranford CRANFORD 'Cranford' 'Crànford'; do
+  bin/ucr ask "bike lane" --db "$UCR_DB" -m keyword -g "$g" -f json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))'
+done
+```
+
+Each line must print the same count as the plain form. Then run the same inputs through the Python tool. Where the Python tool gives a different answer, the difference must already be written in the README (see `docs/case-and-accents.md`, owner decision 1).
+
 ## Reporting
 
 Report each comparison as MATCH or DIFFERENT, with the counts. For a DIFFERENT, show the first differing

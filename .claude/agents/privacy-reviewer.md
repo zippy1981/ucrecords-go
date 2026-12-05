@@ -26,5 +26,7 @@ tool only reads that database. Check, and report each with file:line:
 6. **Output formats.** A new format or column must keep the provenance fields (source URL, page,
    sha256, offsets) and must not add fields the database does not already hold.
 
+7. **Case and accents.** Address text the tool shows is what `serve` already scrubbed; the tool never re-derives it. A change that folds or re-cases stored text (passages, titles, citations) is a finding, because it changes what the source says (`docs/case-and-accents.md`).
+
 Output: a short list of findings (severity: block | warn | note) with file:line, then a one-line
 verdict. If nothing is found, say so and name what you checked. Do not edit files.

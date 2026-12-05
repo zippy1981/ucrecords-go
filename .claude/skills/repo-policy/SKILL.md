@@ -29,6 +29,13 @@ blocker.
 - [ ] Test fixtures are synthetic: `example.org` links, invented names, no real files.
 - [ ] No contact address, home address or phone number in any committed file.
 
+## Case and accents (`docs/case-and-accents.md`)
+
+- [ ] User-typed names, ids, kinds, modes and formats match case- and accent-insensitively, and resolve to the stored value before filtering (`store.Fold`, `store.ResolveGovernment`).
+- [ ] An unknown or ambiguous value is an error that lists the known values.
+- [ ] Stored text (passages, titles, citations) is not folded.
+- [ ] Parity with the Python tool holds for upper-case and accented inputs, or the difference is in the README.
+
 ## Tests and checks
 
 - [ ] `make check` passes: gofmt, go vet, `go test -race ./...`, and markdownlint.
