@@ -259,3 +259,19 @@ func TestCommandsNeverWriteTheDatabase(t *testing.T) {
 		t.Fatal("a read-only command changed the database file")
 	}
 }
+
+func TestGovernmentFlagIgnoresCaseAndAccents(t *testing.T) {
+	db := storetest.New(t)
+	code, out, errw := run(t, "ask", "bike lane", "--db", db, "-m", "keyword", "-g", "EXAMPLE-CITY", "-f", "json")
+	var recs []map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &recs) != nil || len(recs) != 1 || recs[0]["government"] != "example-city" {
+		t.Errorf("ask -g EXAMPLE-CITY: exit %d, stderr %q\n%s", code, errw, out)
+	}
+	code, out, errw = run(t, "report", "meetings", "--db", db, "-g", "Township of EXAMPLE", "--format", "json")
+	if code != 0 || !strings.Contains(out, "example-town") || strings.Contains(out, "example-city") {
+		t.Errorf("report -g: exit %d, stderr %q\n%s", code, errw, out)
+	}
+	if code, _, errw := run(t, "report", "meetings", "--db", db, "-g", "nowhere"); code != 1 || !strings.Contains(errw, "no government matches") {
+		t.Errorf("unknown government: exit %d, stderr %q", code, errw)
+	}
+}
