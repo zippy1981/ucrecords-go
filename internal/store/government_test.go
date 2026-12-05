@@ -40,8 +40,8 @@ func openFixture(t *testing.T, extra ...string) *sql.DB {
 
 func TestResolveGovernmentByIdOrNameAnyCaseOrAccent(t *testing.T) {
 	db := openFixture(t,
-		`INSERT INTO governments (id, slug, name, government_type_id, platform_id)
-		 VALUES (3, 'tiny-borough', 'Bórough of Tèst', 1, 1)`)
+		`INSERT INTO governments (id, slug, name, government_type_id, platform_id, status)
+		 VALUES (3, 'tiny-borough', 'Bórough of Tèst', 1, 1, 'working')`)
 	cases := map[string]string{
 		"example-town":        "example-town",
 		"EXAMPLE-TOWN":        "example-town",
@@ -71,8 +71,8 @@ func TestResolveGovernmentUnknownListsTheKnownIds(t *testing.T) {
 func TestResolveGovernmentAmbiguousIsAnError(t *testing.T) {
 	// The slug is unique case-sensitively, so a second row can differ only by case.
 	db := openFixture(t,
-		`INSERT INTO governments (id, slug, name, government_type_id, platform_id)
-		 VALUES (3, 'EXAMPLE-TOWN', 'Another', 5, 1)`)
+		`INSERT INTO governments (id, slug, name, government_type_id, platform_id, status)
+		 VALUES (3, 'EXAMPLE-TOWN', 'Another', 5, 1, 'working')`)
 	_, err := ResolveGovernment(db, "example-town")
 	if err == nil || !strings.Contains(err.Error(), "more than one") {
 		t.Errorf("error = %v; want an ambiguity error", err)

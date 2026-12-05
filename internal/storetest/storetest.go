@@ -27,7 +27,7 @@ const Model = "test-embed"
 
 // SchemaVersion is the schema version the fixture is built at (PRAGMA user_version). It matches
 // schema/VERSION in union-county-records.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 // SmallModel and SmallSet name a second embedding run on a second chunk set, added by AddSmallSet.
 const (
@@ -138,9 +138,9 @@ func fixtureSQL() []string {
 // 11 wordpress; document_kind 1 agenda, 2 minutes; text_source 1 text_layer; meeting_type 6 Regular,
 // 1 Official.
 var fixture = []string{
-	`INSERT INTO governments (id, slug, name, government_type_id, platform_id) VALUES
-		(1, 'example-town', 'Township of Example', 5, 1),
-		(2, 'example-city', 'City of Sample', 2, 11)`,
+	`INSERT INTO governments (id, slug, name, government_type_id, platform_id, status) VALUES
+		(1, 'example-town', 'Township of Example', 5, 1, 'working'),
+		(2, 'example-city', 'City of Sample', 2, 11, 'working')`,
 
 	`INSERT INTO meetings (id, meeting_key, government_id, body, meeting_date, meeting_type_id, platform_key) VALUES
 		(1, 'example-town:township-committee:2026-03-02', 1, 'Township Committee', '2026-03-02', 6, NULL),
