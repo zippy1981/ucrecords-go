@@ -112,8 +112,8 @@ func TestRequireCurrentSchemaChecksTheVersion(t *testing.T) {
 		want    string
 	}{
 		{0, "no schema version"},
-		{1, "schema version 1 and this ucr reads version 2"},
-		{3, "update ucr"},
+		{1, fmt.Sprintf("schema version 1 and this ucr reads version %d", SchemaVersion)},
+		{SchemaVersion + 1, "update ucr"},
 	} {
 		if _, err := writable.Exec(fmt.Sprintf("PRAGMA user_version = %d", tc.version)); err != nil {
 			t.Fatal(err)
