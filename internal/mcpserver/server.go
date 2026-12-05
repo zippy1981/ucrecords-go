@@ -122,7 +122,7 @@ func (s *service) modelProblem(ctx context.Context) string {
 type SearchInput struct {
 	Question   string   `json:"question" jsonschema:"the question or the words to find"`
 	Mode       string   `json:"mode,omitempty" jsonschema:"hybrid (default), keyword or vector"`
-	Government *string  `json:"government,omitempty" jsonschema:"a sources.yaml id, such as cranford"`
+	Government *string  `json:"government,omitempty" jsonschema:"a government id or name, such as cranford; any case or accent"`
 	Kinds      []string `json:"kinds,omitempty" jsonschema:"only these document kinds"`
 	Since      *string  `json:"since,omitempty" jsonschema:"meeting date on or after, YYYY-MM-DD"`
 	Until      *string  `json:"until,omitempty" jsonschema:"meeting date on or before, YYYY-MM-DD"`
@@ -215,6 +215,11 @@ func (s *service) searchPassages(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, res, err
 	}
 	defer db.Close()
+	if opts.Filters.Government != "" {
+		if opts.Filters.Government, err = store.ResolveGovernment(db, opts.Filters.Government); err != nil {
+			return nil, res, err
+		}
+	}
 	hits, err := search.Passages(db, in.Question, opts)
 	if err != nil {
 		return nil, res, err
@@ -252,7 +257,7 @@ func validDate(s string) error {
 
 // ReportInput is the input of report_meetings.
 type ReportInput struct {
-	Government    *string `json:"government,omitempty" jsonschema:"a sources.yaml id"`
+	Government    *string `json:"government,omitempty" jsonschema:"a government id or name; any case or accent"`
 	Since         *string `json:"since,omitempty" jsonschema:"meeting date on or after, YYYY-MM-DD"`
 	Until         *string `json:"until,omitempty" jsonschema:"meeting date on or before, YYYY-MM-DD"`
 	MissingPosted bool    `json:"missing_posted,omitempty" jsonschema:"only documents with no posted date"`
@@ -282,6 +287,9 @@ func (s *service) reportMeetings(_ context.Context, _ *mcp.CallToolRequest, in R
 		return nil, res, err
 	}
 	defer db.Close()
+	if f.Government, err = store.ResolveGovernment(db, f.Government); err != nil {
+		return nil, res, err
+	}
 	rows, err := report.Meetings(db, f)
 	if err != nil {
 		return nil, res, err
@@ -327,7 +335,7 @@ func (s *service) listGovernments(_ context.Context, _ *mcp.CallToolRequest, in 
 }
 
 type statusInput struct {
-	Government *string `json:"government,omitempty" jsonschema:"a sources.yaml id; default all governments"`
+	Government *string `json:"government,omitempty" jsonschema:"a government id or name; default all governments"`
 }
 
 // MinutesStatus is the latest minutes on record for one government.
@@ -356,8 +364,12 @@ func (s *service) minutesStatus(_ context.Context, _ *mcp.CallToolRequest, in st
 			WHERE d2.kind = 'minutes' AND d2.government_id = d.government_id)`
 	var args []any
 	if in.Government != nil && *in.Government != "" {
+		slug, err := store.ResolveGovernment(db, *in.Government)
+		if err != nil {
+			return nil, nil, err
+		}
 		sqlText += " AND d.government_id = ?"
-		args = append(args, *in.Government)
+		args = append(args, slug)
 	}
 	rows, err := db.Query(sqlText+" ORDER BY d.government_id", args...)
 	if err != nil {

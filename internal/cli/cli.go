@@ -224,9 +224,9 @@ func runPassages(name string, args []string, stdout, stderr io.Writer) int {
 		"the small embedding model, used when the default model is not available and the database has its run")
 	fs.StringVar(&o.mode, "m", "", "keyword, vector or hybrid (default hybrid; keyword when no embedding model is found)")
 	fs.StringVar(&o.mode, "mode", "", "keyword, vector or hybrid")
-	fs.StringVar(&o.government, "g", "", "only documents from this government id (sources.yaml)")
-	fs.StringVar(&o.government, "government", "", "only documents from this government id")
-	fs.StringVar(&o.government, "gov", "", "only documents from this government id")
+	fs.StringVar(&o.government, "g", "", "only documents from this government: an id or name, any case or accent")
+	fs.StringVar(&o.government, "government", "", "only documents from this government")
+	fs.StringVar(&o.government, "gov", "", "only documents from this government")
 	fs.Var(&o.kinds, "k", "only this kind of document; repeatable (for example -k minutes -k agenda)")
 	fs.Var(&o.kinds, "kind", "only this kind of document; repeatable")
 	fs.StringVar(&o.since, "since", "", "meeting date on or after YYYY-MM-DD")
@@ -303,11 +303,15 @@ func runPassages(name string, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	government, err := store.ResolveGovernment(db, o.government)
+	if err != nil {
+		return fail(stderr, err)
+	}
 	opts := search.Options{
 		Mode:  o.mode,
 		Model: o.model,
 		Filters: search.Filters{
-			Government: o.government,
+			Government: government,
 			Kinds:      o.kinds,
 			Since:      o.since,
 			Until:      o.until,
@@ -373,6 +377,10 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 
+	government, err = store.ResolveGovernment(db, government)
+	if err != nil {
+		return fail(stderr, err)
+	}
 	rows, err := report.Meetings(db, report.Filter{
 		Government:    government,
 		Since:         *since,

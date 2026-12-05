@@ -302,3 +302,17 @@ func TestOlderSchemaSaysToReplaceIt(t *testing.T) {
 		t.Errorf("old schema: %q", errorText(res))
 	}
 }
+
+func TestGovernmentArgumentIgnoresCaseAndAccents(t *testing.T) {
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	var res SearchResult
+	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword", "government": "EXAMPLE-CITY"}, &res)
+	if len(res.Passages) != 1 || res.Passages[0].GovernmentID != "example-city" {
+		t.Errorf("government EXAMPLE-CITY: %+v", res.Passages)
+	}
+	var rows ReportResult
+	call(t, s, "report_meetings", map[string]any{"government": "City of Sample"}, &rows)
+	if len(rows.Rows) != 1 || rows.Rows[0].GovernmentID != "example-city" {
+		t.Errorf("report government name: %+v", rows.Rows)
+	}
+}

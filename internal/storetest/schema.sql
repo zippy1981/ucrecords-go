@@ -1,5 +1,4 @@
--- Copied from union-county-records schema/ucrecords.sql (feat/query-runs, schema version 2). Keep in sync with the Python pipeline.
--- Declarative schema for the published SQLite database (ucrecords.sqlite).
+-- Copied from union-county-records schema/ucrecords.sql (issue-140-governments-registry, schema version 3). Keep in sync with the Python pipeline.
 -- Applied with sqldef:  sqlite3def --file schema/ucrecords.sql data/ucrecords.sqlite
 -- Then schema/lookups.sql is applied: it holds the static rows of the lookup tables.
 -- Edit this file, never hand-run ALTERs. `make schema-plan` shows the diff first.
@@ -49,7 +48,11 @@ CREATE TABLE governments (
     slug                TEXT NOT NULL UNIQUE,   -- sources.yaml id, e.g. 'cranford'
     name                TEXT NOT NULL,
     government_type_id  INTEGER NOT NULL REFERENCES government_type(id),
-    platform_id         INTEGER NOT NULL REFERENCES platform(id)
+    platform_id         INTEGER NOT NULL REFERENCES platform(id),
+    status              TEXT NOT NULL,          -- sources.yaml: working | pending
+    index_url           TEXT,                   -- the page the adapter lists from
+    verify              INTEGER NOT NULL DEFAULT 0 CHECK (verify IN (0, 1)),  -- 1 = inferred, check it
+    notes               TEXT                    -- free text from sources.yaml
 );
 
 -- One row per meeting: the agenda, the minutes and the attachments that belong to it together.
