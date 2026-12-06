@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/zippy1981/ucrecords-go/internal/storetest"
@@ -136,35 +137,68 @@ func serveFile(t *testing.T, path string) (*httptest.Server, *atomic.Int32) {
 	return srv, &hits
 }
 
-func TestMissingDatabaseIsFetched(t *testing.T) {
-	srv, hits := serveFile(t, storetest.New(t))
-	path := filepath.Join(t.TempDir(), "data", "ucrecords.sqlite")
-	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL, UserAgent: "ucr-test"})
-	var res SearchResult
-	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword"}, &res)
-	if len(res.Passages) == 0 {
-		t.Error("no passages after the fetch")
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Errorf("the database was not saved: %v", err)
-	}
-	if hits.Load() != 1 {
-		t.Errorf("downloads = %d, want 1", hits.Load())
-	}
-	// A second call finds the file and does not download again.
-	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword"}, nil)
-	if hits.Load() != 1 {
-		t.Errorf("downloads after a second call = %d, want 1", hits.Load())
+// waitFor polls cond until it is true, or fails the test.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-func TestOlderSchemaIsReplacedByAFetch(t *testing.T) {
+// status calls update_database and returns its result.
+func status(t *testing.T, s *mcp.ClientSession, force bool) UpdateResult {
+	t.Helper()
+	var res UpdateResult
+	call(t, s, "update_database", map[string]any{"force": force}, &res)
+	return res
+}
+
+func TestMissingDatabaseIsFetchedInTheBackground(t *testing.T) {
+	srv, hits := serveFile(t, storetest.New(t))
+	path := filepath.Join(t.TempDir(), "data", "ucrecords.sqlite")
+	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL, UserAgent: "ucr-test"})
+	// Calls never wait for the download. Until it is done they fail and say it is downloading.
+	waitFor(t, "the search to work", func() bool {
+		res := call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword"}, nil)
+		return !res.IsError
+	})
+	if hits.Load() != 1 {
+		t.Errorf("downloads = %d, want 1", hits.Load())
+	}
+	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword"}, nil)
+	if hits.Load() != 1 {
+		t.Errorf("downloads after another call = %d, want 1", hits.Load())
+	}
+}
+
+func TestCallWhileDownloadingSaysSo(t *testing.T) {
+	srv, _ := serveFile(t, storetest.New(t))
+	path := filepath.Join(t.TempDir(), "ucrecords.sqlite")
+	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL})
+	// Whether the call lands before or after the download, it must not block, and an error must
+	// say why the database is not there yet.
+	res := call(t, s, "report_meetings", map[string]any{}, nil)
+	if res.IsError {
+		if msg := errorText(res); !strings.Contains(msg, "downloading") && !strings.Contains(msg, "database") {
+			t.Errorf("error %q does not say the database is not ready", msg)
+		}
+	}
+	waitFor(t, "the download", func() bool { return status(t, s, false).Status != "downloading" })
+}
+
+func TestOlderSchemaIsReplacedInTheBackground(t *testing.T) {
 	srv, hits := serveFile(t, storetest.New(t))
 	path := filepath.Join(t.TempDir(), "old.sqlite")
 	createOld(t, path)
 	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL})
-	var res ReportResult
-	call(t, s, "report_meetings", map[string]any{}, &res)
+	waitFor(t, "the report to work", func() bool {
+		var res ReportResult
+		return !call(t, s, "report_meetings", map[string]any{}, &res).IsError
+	})
 	if hits.Load() != 1 {
 		t.Errorf("downloads = %d, want 1", hits.Load())
 	}
@@ -180,36 +214,40 @@ func TestNoFetchKeepsTheErrorAndTheHint(t *testing.T) {
 }
 
 func TestUpdateDatabaseRespectsTheCooldown(t *testing.T) {
-	srv, hits := serveFile(t, storetest.New(t))
+	src := storetest.New(t)
+	srv, hits := serveFile(t, src)
+	body, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(t.TempDir(), "ucrecords.sqlite")
+	// A copy downloaded just now: inside the cooldown, so no download unless forced.
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL})
-	var first UpdateResult
-	call(t, s, "update_database", map[string]any{}, &first)
-	if !first.Updated || hits.Load() != 1 {
-		t.Fatalf("first update: %+v, downloads %d", first, hits.Load())
+	if got := status(t, s, false); got.Status != "current" || hits.Load() != 0 {
+		t.Fatalf("within the cooldown: %+v, downloads %d", got, hits.Load())
 	}
-	var again UpdateResult
-	call(t, s, "update_database", map[string]any{}, &again)
-	if again.Updated || hits.Load() != 1 || !strings.Contains(again.Message, "last hour") {
-		t.Errorf("second update within the hour: %+v, downloads %d", again, hits.Load())
+	if got := status(t, s, true); got.Status != "downloading" && got.Status != "updated" {
+		t.Fatalf("forced: %+v", got)
 	}
-	var forced UpdateResult
-	call(t, s, "update_database", map[string]any{"force": true}, &forced)
-	if !forced.Updated || hits.Load() != 2 {
-		t.Errorf("forced update: %+v, downloads %d", forced, hits.Load())
+	waitFor(t, "the forced download", func() bool { return status(t, s, false).Status == "updated" })
+	if hits.Load() != 1 {
+		t.Errorf("downloads = %d, want 1", hits.Load())
 	}
 }
 
-func TestUpdateDatabaseRefusesAMismatchedChecksum(t *testing.T) {
+func TestUpdateDatabaseReportsAMismatchedChecksum(t *testing.T) {
 	srv, _ := serveFile(t, storetest.New(t))
 	path := filepath.Join(t.TempDir(), "ucrecords.sqlite")
 	if err := os.WriteFile(path+".sha256", []byte(strings.Repeat("0", 64)+"  x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL})
-	res := call(t, s, "update_database", map[string]any{"force": true}, nil)
-	if !res.IsError || !strings.Contains(errorText(res), "checksum mismatch") {
-		t.Errorf("error %q; want a checksum mismatch", errorText(res))
+	waitFor(t, "the failure", func() bool { return status(t, s, false).Status == "failed" })
+	if got := status(t, s, false); !strings.Contains(got.Message, "checksum mismatch") {
+		t.Errorf("message %q; want a checksum mismatch", got.Message)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Error("a mismatched download replaced the database")
@@ -218,9 +256,8 @@ func TestUpdateDatabaseRefusesAMismatchedChecksum(t *testing.T) {
 
 func TestUpdateDatabaseIsOffWithNoFetch(t *testing.T) {
 	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
-	res := call(t, s, "update_database", map[string]any{}, nil)
-	if !res.IsError || !strings.Contains(errorText(res), "no-fetch") {
-		t.Errorf("error %q; want the no-fetch note", errorText(res))
+	if got := status(t, s, true); got.Status != "off" {
+		t.Errorf("status %q; want off", got.Status)
 	}
 }
 

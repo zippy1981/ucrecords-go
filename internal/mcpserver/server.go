@@ -13,7 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -46,9 +46,6 @@ type Config struct {
 	UserAgent string
 }
 
-// updateCooldown is how soon after a download update_database downloads again, unless forced.
-const updateCooldown = time.Hour
-
 // modelCacheTTL is how long a check for the embedding model is trusted. A server that runs for
 // hours should notice a model pulled after it started, so the answer is not kept for good.
 const modelCacheTTL = 60 * time.Second
@@ -61,8 +58,8 @@ const instructions = "Public records of Union County, NJ. Results are passages a
 type service struct {
 	cfg Config
 
-	// dbMu serialises fetching, so two calls do not download at once.
-	dbMu sync.Mutex
+	// fetch tracks the background download of the published database.
+	fetch fetchState
 
 	mu     sync.Mutex
 	probes map[string]probe // by model name
@@ -77,6 +74,15 @@ type probe struct {
 // New creates the server with its tools bound to cfg.
 func New(cfg Config) *mcp.Server {
 	svc := &service{cfg: cfg, probes: map[string]probe{}}
+	if cfg.FetchURL != "" {
+		// Start the download now, when the database is missing or in an older schema, so the first
+		// tool call does not wait for it.
+		if db, err := svc.openOnce(); err == nil {
+			db.Close()
+		} else if needsFetch(err) {
+			svc.startFetch(false)
+		}
+	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "ucrecords", Version: cfg.Version},
 		&mcp.ServerOptions{Instructions: instructions})
 	mcp.AddTool(server, &mcp.Tool{
@@ -118,22 +124,87 @@ func New(cfg Config) *mcp.Server {
 // errOldSchema marks a database this tool cannot read.
 var errOldSchema = errors.New("the database is in an older schema")
 
+// fetchRetryWait is how long a failed or unusable download waits before the next attempt, so a
+// broken download is not repeated on every call.
+const fetchRetryWait = 10 * time.Minute
+
+// updateCooldown is how soon after a download update_database downloads again, unless forced.
+const updateCooldown = time.Hour
+
+// fetchState is the state of the background download. Tool calls read it and never wait for it.
+type fetchState struct {
+	mu         sync.Mutex
+	running    bool
+	progress   string    // the last progress line, while running
+	finishedAt time.Time // when the last download ended, success or not
+	err        error     // the last download's error, nil on success
+	result     dbfetch.Result
+}
+
+// progressLine keeps the last non-empty line written to it as the download's progress.
+type progressLine struct{ st *fetchState }
+
+func (p progressLine) Write(b []byte) (int, error) {
+	if line := strings.TrimSpace(string(b)); line != "" {
+		p.st.mu.Lock()
+		p.st.progress = line
+		p.st.mu.Unlock()
+	}
+	return len(b), nil
+}
+
+// startFetch starts a download in the background. It does nothing while one is running. Unless
+// force is true, it does not start again within fetchRetryWait of the last one ending. It reports
+// whether it started one.
+func (s *service) startFetch(force bool) bool {
+	st := &s.fetch
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.running {
+		return false
+	}
+	if !force && !st.finishedAt.IsZero() && time.Since(st.finishedAt) < fetchRetryWait {
+		return false
+	}
+	st.running = true
+	st.progress = "starting"
+	go func() {
+		log := io.MultiWriter(os.Stderr, progressLine{st})
+		res, err := dbfetch.Install(context.Background(), s.cfg.FetchURL, s.cfg.DBPath, s.cfg.UserAgent, log)
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		st.running = false
+		st.progress = ""
+		st.finishedAt = time.Now()
+		st.err = err
+		st.result = res
+		if err != nil {
+			st.err = fmt.Errorf("fetch the published database: %w", err)
+		}
+	}()
+	return true
+}
+
 // open opens the database for one call. When it is missing or in an older schema and fetching is
-// on, the published database is downloaded first. Concurrent calls wait for one download.
+// on, it starts the download in the background and says so, instead of making the call wait.
 func (s *service) open() (*sql.DB, error) {
 	db, err := s.openOnce()
 	if err == nil || s.cfg.FetchURL == "" || !needsFetch(err) {
 		return s.explain(err, db)
 	}
-	s.dbMu.Lock()
-	defer s.dbMu.Unlock()
-	// Another call may have fetched it while this one waited.
-	if db, err := s.openOnce(); err == nil || !needsFetch(err) {
-		return s.explain(err, db)
+	s.startFetch(false)
+	st := &s.fetch
+	st.mu.Lock()
+	running, progress, fetchErr := st.running, st.progress, st.err
+	st.mu.Unlock()
+	switch {
+	case running:
+		return nil, fmt.Errorf("the published database is downloading (%s). Try the call again in a few minutes; "+
+			"the download continues in the background", progress)
+	case fetchErr != nil:
+		return nil, fmt.Errorf("%w. Run `ucr update` in a terminal to try the download again", fetchErr)
 	}
-	if _, err := s.install(context.Background()); err != nil {
-		return nil, err
-	}
+	// The download finished while this call was starting.
 	db, err = s.openOnce()
 	return s.explain(err, db)
 }
@@ -171,57 +242,84 @@ func (s *service) explain(err error, db *sql.DB) (*sql.DB, error) {
 	return nil, err
 }
 
-// install downloads the published database into place. Progress goes to stderr: on stdio, stdout
-// carries the protocol.
-func (s *service) install(ctx context.Context) (dbfetch.Result, error) {
-	res, err := dbfetch.Install(ctx, s.cfg.FetchURL, s.cfg.DBPath, s.cfg.UserAgent, os.Stderr)
-	if err != nil {
-		return res, fmt.Errorf("fetch the published database: %w", err)
-	}
-	return res, nil
-}
-
 // UpdateInput is the input of update_database.
 type UpdateInput struct {
 	Force bool `json:"force,omitempty" jsonschema:"download even when the local copy was downloaded in the last hour"`
 }
 
-// UpdateResult is the result of update_database.
+// UpdateResult is the result of update_database. A download runs in the background, so the result
+// reports where it is; call again to see the progress or the outcome.
 type UpdateResult struct {
-	Updated  bool   `json:"updated"`
+	// Status is one of: downloading, updated, current (downloaded within the cooldown), failed, off.
+	Status   string `json:"status"`
+	Message  string `json:"message"`
+	Progress string `json:"progress,omitempty"`
 	Path     string `json:"path"`
 	SHA256   string `json:"sha256,omitempty"`
 	SizeMB   int64  `json:"size_mb,omitempty"`
 	Verified bool   `json:"checksum_verified"`
-	Message  string `json:"message"`
 }
 
-// updateDatabase downloads the published database again. It is a write to the local data folder
-// only; the published site is read.
-func (s *service) updateDatabase(ctx context.Context, _ *mcp.CallToolRequest, in UpdateInput) (*mcp.CallToolResult, UpdateResult, error) {
-	var res UpdateResult
+// updateDatabase starts a download of the published database in the background, or reports the
+// progress of one already running. It writes only the local data folder.
+func (s *service) updateDatabase(_ context.Context, _ *mcp.CallToolRequest, in UpdateInput) (*mcp.CallToolResult, UpdateResult, error) {
+	res := UpdateResult{Path: s.cfg.DBPath}
 	if s.cfg.FetchURL == "" {
-		return nil, res, errors.New("fetching is turned off for this server (ucr mcp --no-fetch)")
-	}
-	s.dbMu.Lock()
-	defer s.dbMu.Unlock()
-	res.Path = s.cfg.DBPath
-	if fi, err := os.Stat(s.cfg.DBPath); err == nil && !in.Force && time.Since(fi.ModTime()) < updateCooldown {
-		res.Message = "the local database was downloaded in the last hour; pass force to download it again"
+		res.Status = "off"
+		res.Message = "fetching is turned off for this server (ucr mcp --no-fetch)"
 		return nil, res, nil
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, res, err
 	}
-	fetched, err := s.install(ctx)
-	if err != nil {
-		return nil, res, err
+	st := &s.fetch
+	st.mu.Lock()
+	running := st.running
+	st.mu.Unlock()
+	if running {
+		s.fillStatus(&res, "a download is already running")
+		return nil, res, nil
 	}
-	res.Updated = true
-	res.SHA256 = fetched.SHA256
-	res.SizeMB = fetched.Size >> 20
-	res.Verified = fetched.Verified
-	res.Message = "database updated"
+	// A download that ended recently is reported first, so its outcome is seen.
+	st.mu.Lock()
+	recent := !st.finishedAt.IsZero() && time.Since(st.finishedAt) < fetchRetryWait
+	st.mu.Unlock()
+	if recent && !in.Force {
+		s.fillStatus(&res, "")
+		return nil, res, nil
+	}
+	if fi, err := os.Stat(s.cfg.DBPath); err == nil && !in.Force && time.Since(fi.ModTime()) < updateCooldown {
+		s.fillStatus(&res, "the local database was downloaded in the last hour; pass force to download it again")
+		res.Status = "current"
+		return nil, res, nil
+	}
+	if s.startFetch(in.Force) {
+		s.fillStatus(&res, "download started; it runs in the background. Call update_database again to see its progress")
+		return nil, res, nil
+	}
+	s.fillStatus(&res, "no download started: the last one ended recently; pass force to try again now")
 	return nil, res, nil
+}
+
+// fillStatus sets the status fields of res from the background download, and message as the note.
+func (s *service) fillStatus(res *UpdateResult, message string) {
+	st := &s.fetch
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	res.Message = message
+	switch {
+	case st.running:
+		res.Status = "downloading"
+		res.Progress = st.progress
+	case st.err != nil:
+		res.Status = "failed"
+		res.Message = st.err.Error()
+	case !st.finishedAt.IsZero():
+		res.Status = "updated"
+		res.SHA256 = st.result.SHA256
+		res.SizeMB = st.result.Size >> 20
+		res.Verified = st.result.Verified
+		res.Message = "database updated"
+	default:
+		res.Status = "not_started"
+	}
 }
 
 // modelProblem returns why the embedding model cannot be used, or "" when it can. The answer is
