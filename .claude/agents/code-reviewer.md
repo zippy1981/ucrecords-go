@@ -26,6 +26,7 @@ Follow the `pr-review` skill for the procedure, and the `repo-policy` skill for 
 6. **Callers.** Which callers of a changed function exist, and do they still work? Check with
    `grep`, not by guessing.
 7. **Scope.** Does the diff contain changes the PR does not describe?
+8. **Case and accents.** A value a user types must match folded and resolve to the stored value before a filter. A new matcher uses `store.Fold` and `store.ResolveGovernment`, not its own rule (`docs/case-and-accents.md`). Stored text is never folded in output.
 
 ## Report
 

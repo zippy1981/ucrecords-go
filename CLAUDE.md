@@ -10,6 +10,7 @@ The Python implementation is the reference. Output must match it (see the `parit
 - **Parity with Python.** The same query over the same database gives the same passages, scores, offsets and report rows. A difference is a bug in the port unless the owner says otherwise.
 - **Provenance on every passage.** Each hit carries the government, body, meeting date, source URL, page range, source sha256 and character offsets. Output formats never drop these fields.
 - **Privacy.** The published database holds address-scrubbed derived text. Do not add output that links private residents across documents, and do not add a path that reads raw files. Never commit a contact address, a home address or anything under `data/`.
+- **Case and accents.** Matching of names, ids, kinds, modes and formats that a user types ignores case and accents, and resolves to the stored value before filtering. Stored text (passages, titles, citations) keeps its casing and accents. Use `store.Fold` and `store.ResolveGovernment`; do not add a matcher of your own. See `docs/case-and-accents.md`.
 - **No network in tests.** Tests use synthetic databases from `internal/storetest` and `httptest` servers. Nothing in the test suite reaches a real site, a real Ollama server or the real database.
 - **Small dependency set.** The driver is pure Go (`modernc.org/sqlite`), so binaries cross-compile without cgo. Ask before adding a dependency that needs cgo, a service, or a large download.
 
