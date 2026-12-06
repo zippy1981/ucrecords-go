@@ -25,6 +25,12 @@ jobs:
 
   binaries:
     needs: test
+    # Attestation: the job signs a statement about each file it builds, with a short-lived identity
+    # from GitHub's OIDC token, and records it in the transparency log. See README: "Verify a download".
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -99,6 +105,10 @@ jobs:
         if: matrix.archive == 'zip'
         shell: pwsh
         run: Compress-Archive -Path dist/ucr.exe -DestinationPath "ucr-$env:GITHUB_REF_NAME-${{ matrix.name }}.zip"
+      - name: Attest the build provenance (archives and bundles)
+        uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-path: 'ucr-*'
       - uses: actions/upload-artifact@v7
         with:
           name: binary-${{ matrix.name }}
