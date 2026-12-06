@@ -13,11 +13,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/zippy1981/ucrecords-go/internal/dbfetch"
 	"github.com/zippy1981/ucrecords-go/internal/governments"
 	"github.com/zippy1981/ucrecords-go/internal/ollama"
 	"github.com/zippy1981/ucrecords-go/internal/report"
@@ -37,7 +40,14 @@ type Config struct {
 	ModelGiven bool
 	SmallModel string
 	Admin      bool
+	// FetchURL is the published database. The server fetches it when the database is missing or in
+	// an older schema, and update_database fetches it again. Empty turns fetching off.
+	FetchURL  string
+	UserAgent string
 }
+
+// updateCooldown is how soon after a download update_database downloads again, unless forced.
+const updateCooldown = time.Hour
 
 // modelCacheTTL is how long a check for the embedding model is trusted. A server that runs for
 // hours should notice a model pulled after it started, so the answer is not kept for good.
@@ -50,6 +60,9 @@ const instructions = "Public records of Union County, NJ. Results are passages a
 // service holds the configuration and the state shared by the tool calls.
 type service struct {
 	cfg Config
+
+	// dbMu serialises fetching, so two calls do not download at once.
+	dbMu sync.Mutex
 
 	mu     sync.Mutex
 	probes map[string]probe // by model name
@@ -83,6 +96,10 @@ func New(cfg Config) *mcp.Server {
 		Name:        "list_governments",
 		Description: "The governments in the source registry, with platform and type. working_only: only those being collected.",
 	}, svc.listGovernments)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "update_database",
+		Description: "Download the published database again and replace the local copy. Refuses when the copy was downloaded in the last hour, unless force is true.",
+	}, svc.updateDatabase)
 	if cfg.Admin {
 		mcp.AddTool(server, &mcp.Tool{
 			Name:        "minutes_status",
@@ -98,20 +115,113 @@ func New(cfg Config) *mcp.Server {
 
 // open opens the database read-only and checks it is in the schema this tool reads. A missing
 // database is an error that says how to get one: the server never downloads on its own.
+// errOldSchema marks a database this tool cannot read.
+var errOldSchema = errors.New("the database is in an older schema")
+
+// open opens the database for one call. When it is missing or in an older schema and fetching is
+// on, the published database is downloaded first. Concurrent calls wait for one download.
 func (s *service) open() (*sql.DB, error) {
+	db, err := s.openOnce()
+	if err == nil || s.cfg.FetchURL == "" || !needsFetch(err) {
+		return s.explain(err, db)
+	}
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	// Another call may have fetched it while this one waited.
+	if db, err := s.openOnce(); err == nil || !needsFetch(err) {
+		return s.explain(err, db)
+	}
+	if _, err := s.install(context.Background()); err != nil {
+		return nil, err
+	}
+	db, err = s.openOnce()
+	return s.explain(err, db)
+}
+
+// openOnce opens the database as it is on disk.
+func (s *service) openOnce() (*sql.DB, error) {
 	db, err := store.Open(s.cfg.DBPath)
 	if err != nil {
-		if errors.Is(err, store.ErrNoDatabase) {
-			return nil, fmt.Errorf("%w. Run `ucr update` in a terminal to download the published database, "+
-				"or start the server with --db pointing at a database file", err)
-		}
 		return nil, err
 	}
 	if err := store.RequireCurrentSchema(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("%w. Run `ucr update` in a terminal to replace it", err)
+		return nil, fmt.Errorf("%w: %w", errOldSchema, err)
 	}
 	return db, nil
+}
+
+// needsFetch reports whether the error is one a download can fix.
+func needsFetch(err error) bool {
+	return errors.Is(err, store.ErrNoDatabase) || errors.Is(err, errOldSchema)
+}
+
+// explain returns db, or the error with the way to fix it when fetching is off.
+func (s *service) explain(err error, db *sql.DB) (*sql.DB, error) {
+	if err == nil {
+		return db, nil
+	}
+	if s.cfg.FetchURL == "" {
+		if errors.Is(err, store.ErrNoDatabase) {
+			return nil, fmt.Errorf("%w. Run `ucr update` in a terminal to download the published database, "+
+				"or start the server with --db pointing at a database file", err)
+		}
+		return nil, fmt.Errorf("%w. Run `ucr update` in a terminal to replace it", err)
+	}
+	return nil, err
+}
+
+// install downloads the published database into place. Progress goes to stderr: on stdio, stdout
+// carries the protocol.
+func (s *service) install(ctx context.Context) (dbfetch.Result, error) {
+	res, err := dbfetch.Install(ctx, s.cfg.FetchURL, s.cfg.DBPath, s.cfg.UserAgent, os.Stderr)
+	if err != nil {
+		return res, fmt.Errorf("fetch the published database: %w", err)
+	}
+	return res, nil
+}
+
+// UpdateInput is the input of update_database.
+type UpdateInput struct {
+	Force bool `json:"force,omitempty" jsonschema:"download even when the local copy was downloaded in the last hour"`
+}
+
+// UpdateResult is the result of update_database.
+type UpdateResult struct {
+	Updated  bool   `json:"updated"`
+	Path     string `json:"path"`
+	SHA256   string `json:"sha256,omitempty"`
+	SizeMB   int64  `json:"size_mb,omitempty"`
+	Verified bool   `json:"checksum_verified"`
+	Message  string `json:"message"`
+}
+
+// updateDatabase downloads the published database again. It is a write to the local data folder
+// only; the published site is read.
+func (s *service) updateDatabase(ctx context.Context, _ *mcp.CallToolRequest, in UpdateInput) (*mcp.CallToolResult, UpdateResult, error) {
+	var res UpdateResult
+	if s.cfg.FetchURL == "" {
+		return nil, res, errors.New("fetching is turned off for this server (ucr mcp --no-fetch)")
+	}
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	res.Path = s.cfg.DBPath
+	if fi, err := os.Stat(s.cfg.DBPath); err == nil && !in.Force && time.Since(fi.ModTime()) < updateCooldown {
+		res.Message = "the local database was downloaded in the last hour; pass force to download it again"
+		return nil, res, nil
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, res, err
+	}
+	fetched, err := s.install(ctx)
+	if err != nil {
+		return nil, res, err
+	}
+	res.Updated = true
+	res.SHA256 = fetched.SHA256
+	res.SizeMB = fetched.Size >> 20
+	res.Verified = fetched.Verified
+	res.Message = "database updated"
+	return nil, res, nil
 }
 
 // modelProblem returns why the embedding model cannot be used, or "" when it can. The answer is

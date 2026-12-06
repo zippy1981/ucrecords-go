@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/zippy1981/ucrecords-go/internal/mcpserver"
@@ -22,6 +23,7 @@ func runMCP(args []string, stderr io.Writer) int {
 	model := flags.String("model", envOr("UCR_MODEL", defaultModel), "embedding model name")
 	smallModel := flags.String("small-model", envOr("UCR_SMALL_MODEL", defaultSmallModel),
 		"the small embedding model, used when the default model is not available and the database has its run")
+	noFetch := flags.Bool("no-fetch", false, "never download the database: not when it is missing, and not for update_database")
 	admin := flags.Bool("admin", false, "also offer minutes_status and get_document")
 	if _, err := parseArgs(flags, args); err != nil {
 		return flagFailed(err)
@@ -36,11 +38,34 @@ func runMCP(args []string, stderr io.Writer) int {
 		ModelGiven:  flagSet(flags, "model") || os.Getenv("UCR_MODEL") != "",
 		SmallModel:  *smallModel,
 		Admin:       *admin,
+		FetchURL:    fetchURL(*noFetch),
+		UserAgent:   userAgent(),
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
-		return fail(stderr, err)
+	// Run returns once the client disconnects or a signal arrives, but it waits for a tool call that
+	// is still running (a download, say). After a signal, give it a moment, then exit.
+	done := make(chan error, 1)
+	go func() { done <- server.Run(ctx, &mcp.StdioTransport{}) }()
+	select {
+	case err := <-done:
+		if err != nil && ctx.Err() == nil {
+			return fail(stderr, err)
+		}
+		return 0
+	case <-ctx.Done():
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+		return 0
 	}
-	return 0
+}
+
+// fetchURL is where the server downloads the database from, or "" when fetching is off.
+func fetchURL(off bool) string {
+	if off {
+		return ""
+	}
+	return databaseURL
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -100,7 +101,7 @@ func toolNames(t *testing.T, s *mcp.ClientSession) []string {
 func TestDefaultToolsAreTheReadOnlyOnes(t *testing.T) {
 	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
 	got := strings.Join(toolNames(t, s), ",")
-	if got != "list_governments,report_meetings,search_passages" {
+	if got != "list_governments,report_meetings,search_passages,update_database" {
 		t.Errorf("tools = %s", got)
 	}
 }
@@ -108,13 +109,118 @@ func TestDefaultToolsAreTheReadOnlyOnes(t *testing.T) {
 func TestAdminAddsTheAdminReadsAndNeverAnUpdate(t *testing.T) {
 	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, Admin: true})
 	got := strings.Join(toolNames(t, s), ",")
-	if got != "get_document,list_governments,minutes_status,report_meetings,search_passages" {
+	if got != "get_document,list_governments,minutes_status,report_meetings,search_passages,update_database" {
 		t.Errorf("admin tools = %s", got)
 	}
+	// update_database is the only tool that writes, and it writes only the published copy.
 	for _, name := range toolNames(t, s) {
-		if strings.Contains(name, "update") || strings.Contains(name, "download") {
+		if (strings.Contains(name, "update") || strings.Contains(name, "download")) && name != "update_database" {
 			t.Errorf("tool %s can change the database", name)
 		}
+	}
+}
+
+// serveFile serves the bytes of path over HTTP and counts the requests.
+func serveFile(t *testing.T, path string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+func TestMissingDatabaseIsFetched(t *testing.T) {
+	srv, hits := serveFile(t, storetest.New(t))
+	path := filepath.Join(t.TempDir(), "data", "ucrecords.sqlite")
+	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL, UserAgent: "ucr-test"})
+	var res SearchResult
+	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword"}, &res)
+	if len(res.Passages) == 0 {
+		t.Error("no passages after the fetch")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the database was not saved: %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Errorf("downloads = %d, want 1", hits.Load())
+	}
+	// A second call finds the file and does not download again.
+	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword"}, nil)
+	if hits.Load() != 1 {
+		t.Errorf("downloads after a second call = %d, want 1", hits.Load())
+	}
+}
+
+func TestOlderSchemaIsReplacedByAFetch(t *testing.T) {
+	srv, hits := serveFile(t, storetest.New(t))
+	path := filepath.Join(t.TempDir(), "old.sqlite")
+	createOld(t, path)
+	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL})
+	var res ReportResult
+	call(t, s, "report_meetings", map[string]any{}, &res)
+	if hits.Load() != 1 {
+		t.Errorf("downloads = %d, want 1", hits.Load())
+	}
+}
+
+func TestNoFetchKeepsTheErrorAndTheHint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "absent.sqlite")
+	s := connect(t, Config{DBPath: path, SourcesPath: sources})
+	res := call(t, s, "report_meetings", map[string]any{}, nil)
+	if !res.IsError || !strings.Contains(errorText(res), "ucr update") {
+		t.Errorf("error %q; want the ucr update hint", errorText(res))
+	}
+}
+
+func TestUpdateDatabaseRespectsTheCooldown(t *testing.T) {
+	srv, hits := serveFile(t, storetest.New(t))
+	path := filepath.Join(t.TempDir(), "ucrecords.sqlite")
+	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL})
+	var first UpdateResult
+	call(t, s, "update_database", map[string]any{}, &first)
+	if !first.Updated || hits.Load() != 1 {
+		t.Fatalf("first update: %+v, downloads %d", first, hits.Load())
+	}
+	var again UpdateResult
+	call(t, s, "update_database", map[string]any{}, &again)
+	if again.Updated || hits.Load() != 1 || !strings.Contains(again.Message, "last hour") {
+		t.Errorf("second update within the hour: %+v, downloads %d", again, hits.Load())
+	}
+	var forced UpdateResult
+	call(t, s, "update_database", map[string]any{"force": true}, &forced)
+	if !forced.Updated || hits.Load() != 2 {
+		t.Errorf("forced update: %+v, downloads %d", forced, hits.Load())
+	}
+}
+
+func TestUpdateDatabaseRefusesAMismatchedChecksum(t *testing.T) {
+	srv, _ := serveFile(t, storetest.New(t))
+	path := filepath.Join(t.TempDir(), "ucrecords.sqlite")
+	if err := os.WriteFile(path+".sha256", []byte(strings.Repeat("0", 64)+"  x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL})
+	res := call(t, s, "update_database", map[string]any{"force": true}, nil)
+	if !res.IsError || !strings.Contains(errorText(res), "checksum mismatch") {
+		t.Errorf("error %q; want a checksum mismatch", errorText(res))
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Error("a mismatched download replaced the database")
+	}
+}
+
+func TestUpdateDatabaseIsOffWithNoFetch(t *testing.T) {
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	res := call(t, s, "update_database", map[string]any{}, nil)
+	if !res.IsError || !strings.Contains(errorText(res), "no-fetch") {
+		t.Errorf("error %q; want the no-fetch note", errorText(res))
 	}
 }
 

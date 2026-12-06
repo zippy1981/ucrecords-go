@@ -89,7 +89,7 @@ To install it in Claude Desktop, as its help article describes: open Settings, t
 
 ## MCP (AI assistants)
 
-`ucr mcp` serves the database to an MCP client over stdio, so an assistant such as Claude Code or Claude Desktop can search the public records and cite the sources. It only reads. It never writes the database and never generates an answer: each result is a passage or a record with its source.
+`ucr mcp` serves the database to an MCP client over stdio, so an assistant such as Claude Code or Claude Desktop can search the public records and cite the sources. It reads the database and never generates an answer: each result is a passage or a record with its source. It downloads the published database when there is none, or when the one there is in an older schema, and `update_database` downloads it again on request. Nothing else writes to the database.
 
 Its tools (the search result is an object: `mode_used`, `notice`, and `passages`):
 
@@ -98,6 +98,7 @@ Its tools (the search result is an object: `mode_used`, `notice`, and `passages`
 | `search_passages(question, mode, government, kinds, since, until, limit)` | Cited passages, the same as `ucr ask`. `mode` defaults to `hybrid`. When the default embedding model is not installed, the search uses the small run (`all-minilm`) if the database has it, and otherwise runs as `keyword`; either way the result says so in `notice`. `ucr mcp --model` names the model, and `--small-model` the fallback. An explicit `hybrid` or `vector` with no model is an error. `kinds` are document kinds (`minutes`, `agenda`, …). `since` and `until` are meeting dates. `limit` is 1 to 25, default 5. |
 | `report_meetings(government, since, until, missing_posted, summary)` | Agendas and minutes with their meeting and posted dates and the days between them, as `ucr report meetings`. `summary` gives one line per government. |
 | `list_governments(working_only)` | The governments in `sources.yaml`, with name, type, platform and status. |
+| `update_database(force)` | Download the published database again and replace the local copy, with its checksum and schema checks. It refuses when the copy was downloaded in the last hour, unless `force` is true. |
 
 With `--admin` it also offers `minutes_status` (the latest minutes per government and the days between the meeting and its posting) and `get_document` (one document's full record, including the source data). Both are reads. Admin mode shows more of the record, so enable it only for a client you trust.
 
@@ -125,7 +126,7 @@ For Claude Desktop, add this to `claude_desktop_config.json`:
 
 The `ucr` command must be on the `PATH` the client sees, or give its full path. `ucr mcp` reads the database each time a tool is called, so `ucr update` takes effect without restarting the client. `search_passages` in `keyword` mode needs no Ollama server; the default `hybrid` needs Ollama with the `nomic-embed-text:v1.5` model, and falls back to keyword when it is not there.
 
-There is no tool that changes the database or downloads one. If the database is missing or in an older schema, every tool returns an error that says to run `ucr update` in a terminal; the server never downloads on its own. `add_document`, which adds a PDF to the index, is part of the Python tool and is not in this one.
+The server fetches the published database by itself when the file is missing or in an older schema, so a fresh install needs no terminal step. `ucr mcp --no-fetch` turns that off, and `update_database` is then an error too; a missing database then gets an error that says to run `ucr update`. The download is written to the database path only, beside a `.bak` of the old file, and it is refused unless its checksum matches the `.sha256` file beside it (when there is one) and it is in the schema this tool reads. `add_document`, which adds a PDF to the index, is part of the Python tool and is not in this one.
 
 ## Relation to the Python tool
 
