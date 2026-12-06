@@ -20,6 +20,8 @@ func runMCP(args []string, stderr io.Writer) int {
 	ollamaURL := flags.String("ollama-url", envOr("UCR_OLLAMA_URL", defaultOllamaURL),
 		"Ollama server for vector and hybrid search")
 	model := flags.String("model", envOr("UCR_MODEL", defaultModel), "embedding model name")
+	smallModel := flags.String("small-model", envOr("UCR_SMALL_MODEL", defaultSmallModel),
+		"the small embedding model, used when the default model is not available and the database has its run")
 	admin := flags.Bool("admin", false, "also offer minutes_status and get_document")
 	if _, err := parseArgs(flags, args); err != nil {
 		return flagFailed(err)
@@ -31,6 +33,8 @@ func runMCP(args []string, stderr io.Writer) int {
 		SourcesPath: *sources,
 		OllamaURL:   *ollamaURL,
 		Model:       *model,
+		ModelGiven:  flagSet(flags, "model") || os.Getenv("UCR_MODEL") != "",
+		SmallModel:  *smallModel,
 		Admin:       *admin,
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

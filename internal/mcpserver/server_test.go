@@ -325,3 +325,52 @@ func TestGovernmentArgumentTakesAList(t *testing.T) {
 		t.Errorf("two governments: %+v", res.Passages)
 	}
 }
+
+func smallRunDB(t *testing.T) string {
+	t.Helper()
+	path := storetest.New(t)
+	storetest.AddSmallSet(t, path)
+	return path
+}
+
+func TestDefaultModelMissingUsesTheSmallRun(t *testing.T) {
+	srv := fakeOllama(t, storetest.SmallModel)
+	s := connect(t, Config{
+		DBPath: smallRunDB(t), SourcesPath: sources,
+		OllamaURL: srv.URL, Model: storetest.Model, SmallModel: storetest.SmallModel,
+	})
+	var res SearchResult
+	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
+	if res.Notice == nil || !strings.Contains(*res.Notice, "using the small run "+storetest.SmallModel) {
+		t.Fatalf("notice = %v; want the small-run notice", res.Notice)
+	}
+	if res.ModeUsed != "hybrid" {
+		t.Errorf("mode = %q, want hybrid on the small run", res.ModeUsed)
+	}
+}
+
+func TestNamedModelDoesNotFallBackToTheSmallRun(t *testing.T) {
+	srv := fakeOllama(t, storetest.SmallModel)
+	s := connect(t, Config{
+		DBPath: smallRunDB(t), SourcesPath: sources,
+		OllamaURL: srv.URL, Model: storetest.Model, SmallModel: storetest.SmallModel, ModelGiven: true,
+	})
+	var res SearchResult
+	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
+	if res.ModeUsed != "keyword" || res.Notice == nil || !strings.Contains(*res.Notice, "reverting to keyword search") {
+		t.Errorf("mode %q notice %v; want keyword with the revert notice", res.ModeUsed, res.Notice)
+	}
+}
+
+func TestNoSmallRunInTheDatabaseRevertsToKeyword(t *testing.T) {
+	srv := fakeOllama(t, storetest.SmallModel)
+	s := connect(t, Config{
+		DBPath: storetest.New(t), SourcesPath: sources,
+		OllamaURL: srv.URL, Model: storetest.Model, SmallModel: storetest.SmallModel,
+	})
+	var res SearchResult
+	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
+	if res.ModeUsed != "keyword" || res.Notice == nil || !strings.Contains(*res.Notice, "reverting to keyword search") {
+		t.Errorf("mode %q notice %v; want keyword with the revert notice", res.ModeUsed, res.Notice)
+	}
+}

@@ -89,7 +89,7 @@ Its tools (the search result is an object: `mode_used`, `notice`, and `passages`
 
 | Tool | What it returns |
 | --- | --- |
-| `search_passages(question, mode, government, kinds, since, until, limit)` | Cited passages, the same as `ucr ask`. `mode` defaults to `hybrid`; when the embedding model is not installed the search runs as `keyword` and the result says so in `notice`. An explicit `hybrid` or `vector` with no model is an error. `kinds` are document kinds (`minutes`, `agenda`, …). `since` and `until` are meeting dates. `limit` is 1 to 25, default 5. |
+| `search_passages(question, mode, government, kinds, since, until, limit)` | Cited passages, the same as `ucr ask`. `mode` defaults to `hybrid`. When the default embedding model is not installed, the search uses the small run (`all-minilm`) if the database has it, and otherwise runs as `keyword`; either way the result says so in `notice`. `ucr mcp --model` names the model, and `--small-model` the fallback. An explicit `hybrid` or `vector` with no model is an error. `kinds` are document kinds (`minutes`, `agenda`, …). `since` and `until` are meeting dates. `limit` is 1 to 25, default 5. |
 | `report_meetings(government, since, until, missing_posted, summary)` | Agendas and minutes with their meeting and posted dates and the days between them, as `ucr report meetings`. `summary` gives one line per government. |
 | `list_governments(working_only)` | The governments in `sources.yaml`, with name, type, platform and status. |
 
