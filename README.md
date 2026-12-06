@@ -81,6 +81,12 @@ Each `ask` result shows the government, body, date, page range, a score, the sou
 
 The defaults match the pinned values in the Python project's `config.toml`. If that file changes, pass the new values.
 
+## Claude Desktop extension (.mcpb)
+
+The release assets include `ucrecords-<version>-<platform>.mcpb` for Linux, macOS (arm64) and Windows, a single file that Claude Desktop can install as an extension. It runs the same read-only tools as `ucr mcp` (`search_passages`, `report_meetings`, `list_governments`). To build one for your machine, run `make mcpb VERSION=0.1.0` (Linux or macOS); the file is written to `dist/`.
+
+To install it in Claude Desktop, as its help article describes: open Settings, then Desktop app, then Extensions, then Advanced settings, then Extension Developer, and choose "Install Extension…". Select the `.mcpb` file and follow the prompts. The extension reads `~/.ucrecords/data/ucrecords.sqlite`, so run `ucr update` in a terminal first. Menu names can change between Claude Desktop versions.
+
 ## MCP (AI assistants)
 
 `ucr mcp` serves the database to an MCP client over stdio, so an assistant such as Claude Code or Claude Desktop can search the public records and cite the sources. It only reads. It never writes the database and never generates an answer: each result is a passage or a record with its source.
