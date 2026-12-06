@@ -32,7 +32,11 @@ type Config struct {
 	SourcesPath string
 	OllamaURL   string
 	Model       string
-	Admin       bool
+	// ModelGiven is true when the model was named at startup. The small run is then not used as
+	// a fallback, as the CLI does not use it when --model is given.
+	ModelGiven bool
+	SmallModel string
+	Admin      bool
 }
 
 // modelCacheTTL is how long a check for the embedding model is trusted. A server that runs for
@@ -47,14 +51,19 @@ const instructions = "Public records of Union County, NJ. Results are passages a
 type service struct {
 	cfg Config
 
-	mu         sync.Mutex
-	probedAt   time.Time
-	probeError string // "" when the model is available
+	mu     sync.Mutex
+	probes map[string]probe // by model name
+}
+
+// probe is the last answer about one model: "" when it is available, and when it was asked.
+type probe struct {
+	at     time.Time
+	reason string
 }
 
 // New creates the server with its tools bound to cfg.
 func New(cfg Config) *mcp.Server {
-	svc := &service{cfg: cfg}
+	svc := &service{cfg: cfg, probes: map[string]probe{}}
 	server := mcp.NewServer(&mcp.Implementation{Name: "ucrecords", Version: cfg.Version},
 		&mcp.ServerOptions{Instructions: instructions})
 	mcp.AddTool(server, &mcp.Tool{
@@ -107,15 +116,15 @@ func (s *service) open() (*sql.DB, error) {
 
 // modelProblem returns why the embedding model cannot be used, or "" when it can. The answer is
 // cached for modelCacheTTL.
-func (s *service) modelProblem(ctx context.Context) string {
+func (s *service) modelProblem(ctx context.Context, model string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.probedAt.IsZero() && time.Since(s.probedAt) < modelCacheTTL {
-		return s.probeError
+	if p, ok := s.probes[model]; ok && time.Since(p.at) < modelCacheTTL {
+		return p.reason
 	}
-	s.probeError = ollama.ModelReason(ctx, s.cfg.OllamaURL, s.cfg.Model)
-	s.probedAt = time.Now()
-	return s.probeError
+	reason := ollama.ModelReason(ctx, s.cfg.OllamaURL, model)
+	s.probes[model] = probe{at: time.Now(), reason: reason}
+	return reason
 }
 
 // SearchInput is the input of search_passages.
@@ -189,33 +198,42 @@ func (s *service) searchPassages(ctx context.Context, _ *mcp.CallToolRequest, in
 	}
 	limit = max(1, min(limit, 25))
 
+	db, err := s.open()
+	if err != nil {
+		return nil, res, err
+	}
+	defer db.Close()
+
+	model := s.cfg.Model
 	if mode != search.ModeKeyword {
-		if problem := s.modelProblem(ctx); problem != "" {
-			if !explicit {
+		if problem := s.modelProblem(ctx, model); problem != "" {
+			switch {
+			case explicit:
+				return nil, res, fmt.Errorf("no embedding model found: %s", problem)
+			case !s.cfg.ModelGiven && store.HasEmbeddingRun(db, s.cfg.SmallModel) &&
+				s.modelProblem(ctx, s.cfg.SmallModel) == "":
+				// The default model is missing, the database has the small run, and its model answers.
+				notice := fmt.Sprintf("default model not available (%s); using the small run %s", problem, s.cfg.SmallModel)
+				res.Notice = &notice
+				model = s.cfg.SmallModel
+			default:
 				// Hybrid was the default: say so and run keyword search, as the CLI does.
 				notice := "no embedding model found: " + problem + "; reverting to keyword search"
 				res.Notice = &notice
 				mode = search.ModeKeyword
-			} else {
-				return nil, res, fmt.Errorf("no embedding model found: %s", problem)
 			}
 		}
 	}
 
-	opts := search.Options{Mode: mode, Model: s.cfg.Model, Filters: filters, Limit: limit}
+	opts := search.Options{Mode: mode, Model: model, Filters: filters, Limit: limit}
 	if mode != search.ModeKeyword {
-		vec, err := ollama.New(s.cfg.OllamaURL, s.cfg.Model).EmbedQuery(ctx, in.Question)
+		vec, err := ollama.New(s.cfg.OllamaURL, model).EmbedQuery(ctx, in.Question)
 		if err != nil {
 			return nil, res, err
 		}
 		opts.QueryVec = vec
 	}
 
-	db, err := s.open()
-	if err != nil {
-		return nil, res, err
-	}
-	defer db.Close()
 	if opts.Filters.Governments, err = store.ResolveGovernments(db, governmentInput); err != nil {
 		return nil, res, err
 	}

@@ -42,6 +42,13 @@ func Open(path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// HasEmbeddingRun reports whether the database holds vectors made with model.
+func HasEmbeddingRun(db *sql.DB, model string) bool {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM embedding_runs WHERE model = ?`, model).Scan(&n)
+	return err == nil && n > 0
+}
+
 // RequireTable returns an error unless the named table or view exists.
 func RequireTable(db *sql.DB, name string) error {
 	var count int

@@ -5,7 +5,6 @@ package cli
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -292,7 +291,7 @@ func runPassages(name string, args []string, stdout, stderr io.Writer) int {
 		// model named, the small run is the fallback when the database has it and its model answers.
 		modelGiven := flagSet(fs, "model") || os.Getenv("UCR_MODEL") != ""
 		if reason := ollama.ModelReason(context.Background(), o.ollamaURL, o.model); reason != "" {
-			if !modelGiven && runInDatabase(db, o.smallModel) &&
+			if !modelGiven && store.HasEmbeddingRun(db, o.smallModel) &&
 				ollama.ModelReason(context.Background(), o.ollamaURL, o.smallModel) == "" {
 				fmt.Fprintf(stderr, "default model not available (%s); using the small run %s\n", reason, o.smallModel)
 				o.model = o.smallModel
@@ -466,8 +465,3 @@ func marshalJSON(v any) (string, error) {
 }
 
 // runInDatabase reports whether the database has an embedding run for the model.
-func runInDatabase(db *sql.DB, model string) bool {
-	var n int
-	err := db.QueryRow(`SELECT COUNT(*) FROM embedding_runs WHERE model = ?`, model).Scan(&n)
-	return err == nil && n > 0
-}
