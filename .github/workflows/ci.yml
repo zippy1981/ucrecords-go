@@ -111,6 +111,14 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Pack and validate the Claude Desktop extension
+        run: |
+          make build VERSION=0.0.0-ci
+          mkdir -p dist
+          packaging/mcpb/pack.sh bin/ucr 0.0.0-ci linux dist/ucrecords-ci.mcpb
       - name: Cross-compile every release platform
         run: make dist VERSION=ci
 

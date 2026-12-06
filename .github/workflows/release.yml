@@ -76,6 +76,22 @@ jobs:
           echo "$out" | grep -q "no database" || { echo "missing-database message not shown"; exit 1; }
           [ ! -e "${RUNNER_TEMP}/absent.sqlite" ] || { echo "the database file was created"; exit 1; }
           echo "smoke test passed: $exe_abs"
+      - name: Pack the Claude Desktop extension (.mcpb)
+        shell: bash
+        run: |
+          tag="$GITHUB_REF_NAME"
+          case "$tag" in
+            v*) version=${tag#v} ;;
+            pre-release-*) n=${tag#pre-release-}; version="0.0.0-pre.$((10#$n))" ;;
+          esac
+          case "${{ matrix.name }}" in
+            windows-*) platform=win32 ;;
+            macos-*) platform=darwin ;;
+            *) platform=linux ;;
+          esac
+          packaging/mcpb/pack.sh "dist/ucr${{ matrix.ext }}" "$version" "$platform" \
+            "ucr-${tag}-${{ matrix.name }}.mcpb"
+
       - name: Archive (Unix)
         if: matrix.archive == 'tar'
         run: tar -czf "ucr-${GITHUB_REF_NAME}-${{ matrix.name }}.tar.gz" -C dist "ucr${{ matrix.ext }}"
