@@ -22,24 +22,28 @@ func IsDocumentKind(name string) bool {
 // apply to the candidates before ranking, in keyword and vector search alike. Dates are YYYY-MM-DD
 // and inclusive.
 type Filters struct {
-	Government string
-	Kinds      []string
-	Since      string
-	Until      string
+	Governments []string
+	Kinds       []string
+	Since       string
+	Until       string
 }
 
 // Active reports whether any filter is set.
 func (f Filters) Active() bool {
-	return f.Government != "" || len(f.Kinds) > 0 || f.Since != "" || f.Until != ""
+	return len(f.Governments) > 0 || len(f.Kinds) > 0 || f.Since != "" || f.Until != ""
 }
 
 // clause is the SQL condition on the document_info view, aliased d, and its parameters.
 func (f Filters) clause() (string, []any) {
 	var parts []string
 	var params []any
-	if f.Government != "" {
-		parts = append(parts, "d.government_id = ?")
-		params = append(params, f.Government)
+	if len(f.Governments) > 0 {
+		marks := make([]string, len(f.Governments))
+		for i, g := range f.Governments {
+			marks[i] = "?"
+			params = append(params, g)
+		}
+		parts = append(parts, "d.government_id IN ("+strings.Join(marks, ",")+")")
 	}
 	if len(f.Kinds) > 0 {
 		kinds := append([]string(nil), f.Kinds...)

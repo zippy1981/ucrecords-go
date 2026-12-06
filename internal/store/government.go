@@ -58,3 +58,28 @@ func ResolveGovernment(db *sql.DB, input string) (string, error) {
 		return "", fmt.Errorf("%q matches more than one government: %s", input, strings.Join(matches, ", "))
 	}
 }
+
+// ResolveGovernments resolves a comma-separated list of governments, each named as
+// ResolveGovernment names one. Blank items are errors. The result has no duplicates, in the order
+// given. An empty input means no filter and returns nil.
+func ResolveGovernments(db *sql.DB, input string) ([]string, error) {
+	if strings.TrimSpace(input) == "" {
+		return nil, nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, item := range strings.Split(input, ",") {
+		if strings.TrimSpace(item) == "" {
+			return nil, fmt.Errorf("%q has an empty government in its list", input)
+		}
+		slug, err := ResolveGovernment(db, strings.TrimSpace(item))
+		if err != nil {
+			return nil, err
+		}
+		if !seen[slug] {
+			seen[slug] = true
+			out = append(out, slug)
+		}
+	}
+	return out, nil
+}

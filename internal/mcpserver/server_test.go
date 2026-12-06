@@ -316,3 +316,12 @@ func TestGovernmentArgumentIgnoresCaseAndAccents(t *testing.T) {
 		t.Errorf("report government name: %+v", rows.Rows)
 	}
 }
+
+func TestGovernmentArgumentTakesAList(t *testing.T) {
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	var res SearchResult
+	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword", "government": "example-town, EXAMPLE-CITY"}, &res)
+	if len(res.Passages) != 2 {
+		t.Errorf("two governments: %+v", res.Passages)
+	}
+}
