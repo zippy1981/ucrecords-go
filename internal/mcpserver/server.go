@@ -337,10 +337,16 @@ type GovernmentsInput struct {
 	WorkingOnly bool `json:"working_only,omitempty" jsonschema:"only governments with status working"`
 }
 
-func (s *service) listGovernments(_ context.Context, _ *mcp.CallToolRequest, in GovernmentsInput) (*mcp.CallToolResult, []Government, error) {
+// GovernmentList is the result of list_governments. The tool's output schema must be an object, as
+// the MCP clients require, so the list is wrapped.
+type GovernmentList struct {
+	Governments []Government `json:"governments"`
+}
+
+func (s *service) listGovernments(_ context.Context, _ *mcp.CallToolRequest, in GovernmentsInput) (*mcp.CallToolResult, GovernmentList, error) {
 	all, err := governments.Load(s.cfg.SourcesPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, GovernmentList{}, err
 	}
 	if in.WorkingOnly {
 		all = governments.Working(all)
@@ -349,7 +355,7 @@ func (s *service) listGovernments(_ context.Context, _ *mcp.CallToolRequest, in 
 	for _, g := range all {
 		out = append(out, Government{ID: g.ID, Name: g.Name, Type: g.Type, Platform: g.Platform, Status: g.Status})
 	}
-	return nil, out, nil
+	return nil, GovernmentList{Governments: out}, nil
 }
 
 type statusInput struct {
@@ -367,10 +373,15 @@ type MinutesStatus struct {
 	Title             string  `json:"title"`
 }
 
-func (s *service) minutesStatus(_ context.Context, _ *mcp.CallToolRequest, in statusInput) (*mcp.CallToolResult, []MinutesStatus, error) {
+// MinutesList is the result of minutes_status, wrapped for the same reason as GovernmentList.
+type MinutesList struct {
+	Minutes []MinutesStatus `json:"minutes"`
+}
+
+func (s *service) minutesStatus(_ context.Context, _ *mcp.CallToolRequest, in statusInput) (*mcp.CallToolResult, MinutesList, error) {
 	db, err := s.open()
 	if err != nil {
-		return nil, nil, err
+		return nil, MinutesList{}, err
 	}
 	defer db.Close()
 
@@ -384,7 +395,7 @@ func (s *service) minutesStatus(_ context.Context, _ *mcp.CallToolRequest, in st
 	if in.Government != nil && *in.Government != "" {
 		slugs, err := store.ResolveGovernments(db, *in.Government)
 		if err != nil {
-			return nil, nil, err
+			return nil, MinutesList{}, err
 		}
 		marks := make([]string, len(slugs))
 		for i, slug := range slugs {
@@ -395,7 +406,7 @@ func (s *service) minutesStatus(_ context.Context, _ *mcp.CallToolRequest, in st
 	}
 	rows, err := db.Query(sqlText+" ORDER BY d.government_id", args...)
 	if err != nil {
-		return nil, nil, err
+		return nil, MinutesList{}, err
 	}
 	defer rows.Close()
 
@@ -403,7 +414,7 @@ func (s *service) minutesStatus(_ context.Context, _ *mcp.CallToolRequest, in st
 	for rows.Next() {
 		var gov, meeting, sha, url, title, posted sql.NullString
 		if err := rows.Scan(&gov, &meeting, &posted, &sha, &url, &title); err != nil {
-			return nil, nil, err
+			return nil, MinutesList{}, err
 		}
 		st := MinutesStatus{
 			GovernmentID:      gov.String,
@@ -419,7 +430,7 @@ func (s *service) minutesStatus(_ context.Context, _ *mcp.CallToolRequest, in st
 		st.DaysToPost = daysBetween(meeting.String, posted.String)
 		out = append(out, st)
 	}
-	return nil, out, rows.Err()
+	return nil, MinutesList{Minutes: out}, rows.Err()
 }
 
 // daysBetween is the number of days from the meeting to the posting, or nil when either is unknown.

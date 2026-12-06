@@ -239,20 +239,20 @@ func TestReportMeetingsRowsAndSummary(t *testing.T) {
 
 func TestListGovernmentsWorkingOnly(t *testing.T) {
 	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
-	var all, working []Government
+	var all, working GovernmentList
 	call(t, s, "list_governments", nil, &all)
 	call(t, s, "list_governments", map[string]any{"working_only": true}, &working)
-	if len(all) != 3 || len(working) != 2 {
-		t.Errorf("all %d, working %d; want 3 and 2", len(all), len(working))
+	if len(all.Governments) != 3 || len(working.Governments) != 2 {
+		t.Errorf("all %d, working %d; want 3 and 2", len(all.Governments), len(working.Governments))
 	}
 }
 
 func TestMinutesStatusDaysToPost(t *testing.T) {
 	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, Admin: true})
-	var rows []MinutesStatus
-	call(t, s, "minutes_status", nil, &rows)
-	if len(rows) != 1 || rows[0].DaysToPost == nil || *rows[0].DaysToPost != 3 {
-		t.Errorf("minutes_status = %+v", rows)
+	var res MinutesList
+	call(t, s, "minutes_status", nil, &res)
+	if len(res.Minutes) != 1 || res.Minutes[0].DaysToPost == nil || *res.Minutes[0].DaysToPost != 3 {
+		t.Errorf("minutes_status = %+v", res.Minutes)
 	}
 }
 
@@ -372,5 +372,38 @@ func TestNoSmallRunInTheDatabaseRevertsToKeyword(t *testing.T) {
 	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
 	if res.ModeUsed != "keyword" || res.Notice == nil || !strings.Contains(*res.Notice, "reverting to keyword search") {
 		t.Errorf("mode %q notice %v; want keyword with the revert notice", res.ModeUsed, res.Notice)
+	}
+}
+
+// Every tool must have an object as its input and output schema: the MCP clients reject a tools/list
+// that has an array output, and a client then shows the whole server as failed to start.
+func TestEveryToolHasObjectSchemas(t *testing.T) {
+	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, Admin: true})
+	list, err := s.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(list.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tools []struct {
+		Name         string         `json:"name"`
+		InputSchema  map[string]any `json:"inputSchema"`
+		OutputSchema map[string]any `json:"outputSchema"`
+	}
+	if err := json.Unmarshal(raw, &tools); err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) == 0 {
+		t.Fatal("no tools")
+	}
+	for _, tool := range tools {
+		if tool.InputSchema["type"] != "object" {
+			t.Errorf("%s: inputSchema.type = %v, want object", tool.Name, tool.InputSchema["type"])
+		}
+		if tool.OutputSchema["type"] != "object" {
+			t.Errorf("%s: outputSchema.type = %v, want object", tool.Name, tool.OutputSchema["type"])
+		}
 	}
 }
