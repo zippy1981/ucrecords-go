@@ -26,6 +26,19 @@ git clone https://github.com/zippy1981/ucrecords-go && cd ucrecords-go
 make build      # writes bin/ucr
 ```
 
+### Verify a download
+
+Each release file (the archives, the Claude Desktop `.mcpb` bundles, and the Windows zip) carries a
+build-provenance attestation, made by this repository's release workflow. To check a file you downloaded
+(you need the [GitHub CLI](https://cli.github.com)):
+
+```sh
+gh attestation verify ucr-v0.1.0-linux-x86_64.tar.gz --repo zippy1981/ucrecords-go
+```
+
+A passing check prints the workflow run and commit that built the file. A file that was changed after the
+build, or that was built elsewhere, fails the check.
+
 ## Quick start
 
 The database will install the first time you run it.
