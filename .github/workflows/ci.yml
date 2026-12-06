@@ -1,9 +1,12 @@
 name: ci
 
-# The workflow starts for every pull request and push to main, so the required check "ci" always
-# reports. A first job looks at what changed. The lint, test and build jobs run only when Go code,
-# the module files, the Makefile or this workflow changed; for a Markdown-only change they are
-# skipped, and the aggregator job "ci" passes.
+# The one required check. It starts for every pull request and push to main, and it fails unless
+# every check that applies to the change passed:
+#   changes  always runs and says which parts of the tree changed (Go code, Markdown);
+#   lint, test, build  run when Go code, the module files, the Makefile or this workflow changed;
+#   markdown  runs when a Markdown file, the Markdown config or this workflow changed.
+# A check that does not apply is skipped, and the aggregator "ci" accepts a skip for it. A check that
+# applies must succeed. A cancelled or failed job always fails "ci".
 on:
   pull_request:
   push:
@@ -26,27 +29,33 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      markdown: ${{ steps.filter.outputs.markdown }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Did Go code or the build change?
+      - name: Which parts of the tree changed?
         id: filter
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          # If the range cannot be read (a new branch, say), run everything.
-          if ! changed=$(git diff --name-only "$BASE" "$HEAD_SHA" 2>/dev/null); then
-            echo "code=true" >> "$GITHUB_OUTPUT"
+          # Compare with the fork point, not the base branch's tip: the tip moves on after a pull
+          # request opens, and those commits are not part of this change. If a range cannot be read
+          # (a new branch, for example), run everything.
+          fork=$(git merge-base "$BASE" "$HEAD_SHA" 2>/dev/null || echo "$BASE")
+          if ! changed=$(git diff --name-only "$fork" "$HEAD_SHA" 2>/dev/null); then
             echo "could not read the changed files; running everything"
-          elif printf '%s\n' "$changed" | grep -Eq '(\.go$|^go\.mod$|^go\.sum$|^Makefile$|^internal/|^\.github/workflows/ci\.yml$)'; then
-            echo "code=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "code=false" >> "$GITHUB_OUTPUT"
-            echo "no Go code or build files changed; the build jobs are skipped"
+            changed=$(git ls-files)
           fi
+          code_re='(\.go$|^go\.mod$|^go\.sum$|^Makefile$|^internal/|^\.github/workflows/ci\.yml$)'
+          md_re='(\.md$|^\.markdownlint\.json$|^\.markdownlintignore$|^\.github/workflows/ci\.yml$)'
+          if printf '%s\n' "$changed" | grep -Eq "$code_re"; then code=true; else code=false; fi
+          if printf '%s\n' "$changed" | grep -Eq "$md_re"; then md=true; else md=false; fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "markdown=$md" >> "$GITHUB_OUTPUT"
+          echo "code changed: $code; markdown changed: $md"
 
   lint:
     needs: changes
@@ -115,29 +124,49 @@ jobs:
         run: make dist VERSION=ci
 
   # The one required status check: it passes only when every job above passed.
+  markdown:
+    needs: changes
+    if: needs.changes.outputs.markdown == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Lint Markdown
+        # Same version as the pre-commit hook in .pre-commit-config.yaml.
+        run: npx -y markdownlint-cli@0.49.1 --dot '**/*.md'
+
   ci:
     if: always()
-    needs: [changes, lint, test, build]
+    needs: [changes, lint, test, build, markdown]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check the other jobs
+      - name: Every check that applies must have passed
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
-          LINT: ${{ needs.lint.result }}
-          TEST: ${{ needs.test.result }}
-          BUILD: ${{ needs.build.result }}
+          MARKDOWN: ${{ needs.changes.outputs.markdown }}
+          GO_CHECKS: ${{ needs.lint.result }} ${{ needs.test.result }} ${{ needs.build.result }}
+          MD_CHECK: ${{ needs.markdown.result }}
         run: |
-          echo "changes: ${CHANGES}, code changed: ${CODE}"
-          echo "lint: ${LINT}, test: ${TEST}, build: ${BUILD}"
-          if [ "${CHANGES}" != success ]; then echo "the change check failed"; exit 1; fi
-          for result in "${LINT}" "${TEST}" "${BUILD}"; do
-            if [ "${CODE}" = true ]; then
-              # Code changed: every build job must have passed.
-              [ "${result}" = success ] || exit 1
+          echo "changes: ${CHANGES}; code: ${CODE}; markdown: ${MARKDOWN}"
+          echo "go checks (lint, test, build): ${GO_CHECKS}; markdown: ${MD_CHECK}"
+          if [ "${CHANGES}" != success ]; then echo "the change check did not pass"; exit 1; fi
+          # A check that applies must have succeeded; a check that does not apply may be skipped.
+          check() {
+            applies=$1; result=$2; name=$3
+            if [ "${applies}" = true ]; then
+              [ "${result}" = success ] || { echo "${name}: ${result}, but it applies"; exit 1; }
             else
-              # No code changed: the build jobs were skipped on purpose.
-              [ "${result}" = success ] || [ "${result}" = skipped ] || exit 1
+              [ "${result}" = success ] || [ "${result}" = skipped ] || {
+                echo "${name}: ${result}"; exit 1; }
             fi
-          done
+          }
+          for r in ${GO_CHECKS}; do check "${CODE}" "$r" "go check"; done
+          check "${MARKDOWN}" "${MD_CHECK}" "markdown"
+          echo "every check that applies passed"

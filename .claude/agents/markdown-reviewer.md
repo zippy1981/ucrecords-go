@@ -19,7 +19,7 @@ npx -y markdownlint-cli@0.49.1 --dot '**/*.md'
 ```
 
 The config is `.markdownlint.json`. Every default rule is on except `MD013` (line length). This
-matches the Lint Markdown workflow in `.github/workflows/markdown-lint.yml`.
+matches the markdown job in `.github/workflows/ci.yml`.
 
 ## What to check
 
