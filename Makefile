@@ -9,6 +9,13 @@ LDFLAGS := -s -w -X github.com/zippy1981/ucrecords-go/internal/cli.Version=$(VER
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) $(PKG)
 
+# A Claude Desktop extension (.mcpb) for this machine's platform, in dist/. VERSION must be semver
+# for the bundle (the default is a development version). See packaging/mcpb/README.md.
+MCPB_PLATFORM := $(if $(filter windows,$(shell go env GOOS)),win32,$(shell go env GOOS))
+mcpb: build
+	mkdir -p dist
+	packaging/mcpb/pack.sh $(BIN) $(VERSION) $(MCPB_PLATFORM) dist/ucrecords-$(VERSION)-$(MCPB_PLATFORM).mcpb
+
 test:
 	go test -race ./...
 

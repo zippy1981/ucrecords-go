@@ -1,0 +1,30 @@
+{
+  "manifest_version": "0.3",
+  "name": "ucrecords",
+  "display_name": "Union County public records",
+  "version": "@VERSION@",
+  "description": "Search the public records of Union County, NJ and its municipalities, with citations back to the source page.",
+  "long_description": "Read-only search over the published ucrecords database: cited passages (keyword, or hybrid with a local Ollama model, falling back to keyword), meeting date reports, and the government registry. It never changes the database and never downloads one. Run `ucr update` in a terminal to get the database.",
+  "author": {
+    "name": "zippy1981",
+    "url": "https://github.com/zippy1981"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zippy1981/ucrecords-go"
+  },
+  "homepage": "https://github.com/zippy1981/ucrecords-go",
+  "license": "MIT",
+  "keywords": ["public-records", "union-county", "search", "citations"],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/@EXE@",
+    "mcp_config": {
+      "command": "${__dirname}/server/@EXE@",
+      "args": ["mcp"]
+    }
+  },
+  "compatibility": {
+    "platforms": ["@PLATFORM@"]
+  }
+}
