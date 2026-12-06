@@ -87,6 +87,8 @@ The release assets include `ucrecords-<version>-<platform>.mcpb` for Linux, macO
 
 To install it in Claude Desktop, as its help article describes: open Settings, then Desktop app, then Extensions, then Advanced settings, then Extension Developer, and choose "Install Extension…". Select the `.mcpb` file and follow the prompts. The extension reads `~/.ucrecords/data/ucrecords.sqlite`, so run `ucr update` in a terminal first. Menu names can change between Claude Desktop versions.
 
+To load `ucr` into Claude Desktop without the extension, use its configuration file instead. `ucr claude-desktop` shows the change it would make to Claude Desktop's `claude_desktop_config.json` (the file behind Settings, then Developer, then Edit Config). Run `ucr claude-desktop --write` to make it. The change adds an `mcpServers` entry named `ucrecords` that starts this `ucr` with `mcp`, keeps every other entry, and saves the previous file next to it first. Restart Claude Desktop afterwards. Use either the extension or this entry, not both: each would start its own server.
+
 ## MCP (AI assistants)
 
 `ucr mcp` serves the database to an MCP client over stdio, so an assistant such as Claude Code or Claude Desktop can search the public records and cite the sources. It only reads. It never writes the database and never generates an answer: each result is a passage or a record with its source.
