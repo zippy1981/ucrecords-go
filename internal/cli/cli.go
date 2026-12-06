@@ -80,6 +80,8 @@ Usage:
   ucr report meetings [-g ID] [--since DATE] [--until DATE] [--missing] [--summary]
                       [--format table|csv|json|markdown] [-o FILE] [--db PATH]
   ucr governments [--sources PATH] [--working] [--json]
+  ucr claude-desktop [--write] [--config PATH] [--command PATH]
+             add ucr to Claude Desktop's configuration (a dry run unless --write)
   ucr mcp [--admin] [--db PATH] [--sources PATH]
              serve the database to an MCP client over stdio (see the README)
   ucr update [--db PATH] [--url URL]
@@ -120,6 +122,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		code = runUpdate(args[1:], stdout, stderr)
 	case "mcp":
 		code = runMCP(args[1:], stderr)
+	case "claude-desktop":
+		code = runClaudeDesktop(args[1:], stdout, stderr)
 	case "version", "--version":
 		fmt.Fprintln(stdout, "ucr", Version)
 		code = 0
