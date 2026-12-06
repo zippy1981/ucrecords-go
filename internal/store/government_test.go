@@ -78,3 +78,22 @@ func TestResolveGovernmentAmbiguousIsAnError(t *testing.T) {
 		t.Errorf("error = %v; want an ambiguity error", err)
 	}
 }
+
+func TestResolveGovernmentsReadsAList(t *testing.T) {
+	db := openFixture(t)
+	got, err := ResolveGovernments(db, "EXAMPLE-TOWN, Township of Example,example-city")
+	if err != nil || len(got) != 2 || got[0] != "example-town" || got[1] != "example-city" {
+		t.Errorf("list = %v, %v; want example-town then example-city, no duplicates", got, err)
+	}
+	if got, err := ResolveGovernments(db, ""); err != nil || got != nil {
+		t.Errorf("empty = %v, %v; want no filter", got, err)
+	}
+	for _, bad := range []string{"example-town,", ",example-city", "example-town,,example-city"} {
+		if _, err := ResolveGovernments(db, bad); err == nil || !strings.Contains(err.Error(), "empty government") {
+			t.Errorf("%q: error %v; want an empty-item error", bad, err)
+		}
+	}
+	if _, err := ResolveGovernments(db, "example-town,nowhere"); err == nil {
+		t.Error("an unknown item in the list was accepted")
+	}
+}

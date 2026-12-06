@@ -44,7 +44,7 @@ type Row struct {
 
 // Filter narrows the rows. Dates are YYYY-MM-DD and compare with the meeting date.
 type Filter struct {
-	Government    string
+	Governments   []string
 	Since         string
 	Until         string
 	MissingPosted bool
@@ -69,9 +69,13 @@ func Meetings(db *sql.DB, f Filter) ([]Row, error) {
 	// Agendas and minutes only: an attachment is listed under its meeting, not as a document.
 	clauses := []string{"d.kind IN ('agenda', 'minutes')"}
 	var args []any
-	if f.Government != "" {
-		clauses = append(clauses, "d.government_id = ?")
-		args = append(args, f.Government)
+	if len(f.Governments) > 0 {
+		marks := make([]string, len(f.Governments))
+		for i, g := range f.Governments {
+			marks[i] = "?"
+			args = append(args, g)
+		}
+		clauses = append(clauses, "d.government_id IN ("+strings.Join(marks, ",")+")")
 	}
 	if f.Since != "" {
 		clauses = append(clauses, "d.meeting_date >= ?")

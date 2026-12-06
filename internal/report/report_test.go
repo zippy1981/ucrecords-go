@@ -55,7 +55,7 @@ func TestMeetingsFilters(t *testing.T) {
 		f    Filter
 		want int
 	}{
-		{"government", Filter{Government: "example-city"}, 1},
+		{"government", Filter{Governments: []string{"example-city"}}, 1},
 		{"since", Filter{Since: "2026-03-01"}, 2},
 		{"until", Filter{Until: "2026-02-28"}, 1},
 		{"missing posted date", Filter{MissingPosted: true}, 1},
@@ -104,7 +104,7 @@ func TestMedianOfEvenCountIsAverage(t *testing.T) {
 }
 
 func TestMarkdownEscapesPipes(t *testing.T) {
-	rows, _ := Meetings(open(t), Filter{Government: "example-town"})
+	rows, _ := Meetings(open(t), Filter{Governments: []string{"example-town"}})
 	out := ToMarkdown(rows, "Meeting report")
 	if !strings.Contains(out, `Minutes \| March 2`) {
 		t.Errorf("pipe in title not escaped:\n%s", out)
@@ -137,7 +137,7 @@ func TestTableAndCSVOutputs(t *testing.T) {
 }
 
 func TestEmptyReport(t *testing.T) {
-	rows, err := Meetings(open(t), Filter{Government: "nobody"})
+	rows, err := Meetings(open(t), Filter{Governments: []string{"nobody"}})
 	if err != nil {
 		t.Fatal(err)
 	}

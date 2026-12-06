@@ -275,3 +275,19 @@ func TestGovernmentFlagIgnoresCaseAndAccents(t *testing.T) {
 		t.Errorf("unknown government: exit %d, stderr %q", code, errw)
 	}
 }
+
+func TestGovernmentFlagTakesAList(t *testing.T) {
+	db := storetest.New(t)
+	code, out, errw := run(t, "ask", "bike lane", "--db", db, "-m", "keyword", "-g", "example-town,example-city", "-f", "json")
+	var recs []map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &recs) != nil || len(recs) != 2 {
+		t.Errorf("ask -g a,b: exit %d, stderr %q\n%s", code, errw, out)
+	}
+	code, out, errw = run(t, "report", "meetings", "--db", db, "-g", "example-town,example-city", "--format", "json")
+	if code != 0 || !strings.Contains(out, "example-town") || !strings.Contains(out, "example-city") {
+		t.Errorf("report -g a,b: exit %d, stderr %q", code, errw)
+	}
+	if code, _, _ := run(t, "report", "meetings", "--db", db, "-g", "example-town,"); code != 1 {
+		t.Errorf("a trailing comma: exit %d, want 1", code)
+	}
+}

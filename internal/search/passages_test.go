@@ -76,7 +76,7 @@ func TestOnePassagePerDocument(t *testing.T) {
 
 func TestGovernmentFilter(t *testing.T) {
 	db := open(t)
-	hits, err := Passages(db, "bike", Options{Mode: ModeKeyword, Filters: Filters{Government: "example-city"}, Limit: 10})
+	hits, err := Passages(db, "bike", Options{Mode: ModeKeyword, Filters: Filters{Governments: []string{"example-city"}}, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}

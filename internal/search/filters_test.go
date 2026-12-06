@@ -42,13 +42,13 @@ func vector(t *testing.T, f Filters) []int64 {
 }
 
 func TestGovernmentFilterKeepsOrRemoves(t *testing.T) {
-	if got := keyword(t, Filters{Government: "example-town"}); len(got) != 1 || got[0] != 1 {
+	if got := keyword(t, Filters{Governments: []string{"example-town"}}); len(got) != 1 || got[0] != 1 {
 		t.Errorf("keyword example-town = %v, want [1]", got)
 	}
-	if got := keyword(t, Filters{Government: "roselle-park"}); len(got) != 0 {
+	if got := keyword(t, Filters{Governments: []string{"roselle-park"}}); len(got) != 0 {
 		t.Errorf("keyword unknown town = %v, want none", got)
 	}
-	if got := vector(t, Filters{Government: "example-city"}); len(got) != 1 || got[0] != 3 {
+	if got := vector(t, Filters{Governments: []string{"example-city"}}); len(got) != 1 || got[0] != 3 {
 		t.Errorf("vector example-city = %v, want [3]", got)
 	}
 }
@@ -78,11 +78,11 @@ func TestDateFilterKeepsOrRemoves(t *testing.T) {
 }
 
 func TestFiltersCombine(t *testing.T) {
-	keep := Filters{Government: "example-town", Kinds: []string{"minutes"}, Since: "2026-03-01"}
+	keep := Filters{Governments: []string{"example-town"}, Kinds: []string{"minutes"}, Since: "2026-03-01"}
 	if got := keyword(t, keep); len(got) != 1 {
 		t.Errorf("combined keep = %v, want one passage", got)
 	}
-	drop := Filters{Government: "example-town", Kinds: []string{"agenda"}}
+	drop := Filters{Governments: []string{"example-town"}, Kinds: []string{"agenda"}}
 	if got := keyword(t, drop); len(got) != 0 {
 		t.Errorf("combined drop = %v, want none", got)
 	}
@@ -90,9 +90,9 @@ func TestFiltersCombine(t *testing.T) {
 
 func TestFilterClauseBindsEveryValueInOrder(t *testing.T) {
 	clause, params := Filters{
-		Government: "example-town", Kinds: []string{"minutes", "agenda"}, Since: "2026-01-01",
+		Governments: []string{"example-town"}, Kinds: []string{"minutes", "agenda"}, Since: "2026-01-01",
 	}.clause()
-	want := "d.government_id = ? AND d.kind IN (?,?) AND d.meeting_date >= ?"
+	want := "d.government_id IN (?) AND d.kind IN (?,?) AND d.meeting_date >= ?"
 	if clause != want {
 		t.Errorf("clause = %q, want %q", clause, want)
 	}
@@ -130,4 +130,15 @@ func toStrings(params []any) []string {
 		out[i] = p.(string)
 	}
 	return out
+}
+
+func TestGovernmentFilterMatchesAnyOfAList(t *testing.T) {
+	got := keyword(t, Filters{Governments: []string{"example-town", "example-city"}})
+	if len(got) != 2 {
+		t.Errorf("both governments = %v, want both passages", got)
+	}
+	clause, params := Filters{Governments: []string{"a", "b", "c"}}.clause()
+	if clause != "d.government_id IN (?,?,?)" || len(params) != 3 {
+		t.Errorf("clause = %q, params %v", clause, params)
+	}
 }

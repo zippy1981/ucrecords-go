@@ -66,7 +66,7 @@ ucr ask "bike lane" -m hybrid -f table
 | `ucr mcp` | Serve the database to an MCP client over stdio (see [MCP](#mcp-ai-assistants)). |
 | `ucr version` | The build version. |
 
-Flags can come before or after the query. `-g` takes a government id or name (`cranford`, `Township of Cranford`), in any case and with or without accents, `-l` a limit, `-f` the output format for `ask` and `search` (`list`, `table`, `json` or `csv`), and `-k` a document kind (repeatable: `-k minutes -k agenda`). `--since` and `--until` take meeting dates as `YYYY-MM-DD`. Filters apply before ranking. Run `ucr help` for the full list.
+Flags can come before or after the query. `-g` takes a government id or name (`cranford`, `Township of Cranford`), in any case and with or without accents, or a comma-separated list of them (`-g cranford,roselle-park`), `-l` a limit, `-f` the output format for `ask` and `search` (`list`, `table`, `json` or `csv`), and `-k` a document kind (repeatable: `-k minutes -k agenda`). `--since` and `--until` take meeting dates as `YYYY-MM-DD`. Filters apply before ranking. Run `ucr help` for the full list.
 
 Each `ask` result shows the government, body, date, page range, a score, the source URL with `#page=`, the sha256 prefix and the character span.
 
