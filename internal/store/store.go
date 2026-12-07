@@ -66,7 +66,7 @@ func RequireTable(db *sql.DB, name string) error {
 
 // SchemaVersion is the schema version this tool reads. It is the number in schema/VERSION of
 // union-county-records, stored in the database as PRAGMA user_version.
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 // RequireCurrentSchema returns an error unless the database is at the schema version this tool reads.
 // A database built before the version stamp has no version (0), and one from a newer build has a

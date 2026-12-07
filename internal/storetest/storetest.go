@@ -27,7 +27,7 @@ const Model = "test-embed"
 
 // SchemaVersion is the schema version the fixture is built at (PRAGMA user_version). It matches
 // schema/VERSION in union-county-records.
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 // SmallModel and SmallSet name a second embedding run on a second chunk set, added by AddSmallSet.
 const (

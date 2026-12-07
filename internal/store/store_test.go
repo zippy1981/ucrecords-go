@@ -129,3 +129,26 @@ func TestRequireCurrentSchemaChecksTheVersion(t *testing.T) {
 		}
 	}
 }
+
+// A database at the previous schema version is refused, with the version it has and the one this
+// tool reads, so the message says whether to rebuild or to update ucr.
+func TestRequireCurrentSchemaRefusesThePreviousVersion(t *testing.T) {
+	path := storetest.New(t)
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec("PRAGMA user_version = 3"); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	err = RequireCurrentSchema(db)
+	if err == nil || !strings.Contains(err.Error(), "schema version 3") || !strings.Contains(err.Error(), "reads version 4") {
+		t.Errorf("error = %v; want the version 3 refusal", err)
+	}
+}
