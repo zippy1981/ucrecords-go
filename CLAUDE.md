@@ -30,6 +30,7 @@ internal/storetest/   synthetic test database; schema.sql is copied from union-c
 
 - Run `make check` before pushing. It runs the checks CI runs: gofmt, go vet, go test -race, and markdownlint.
 - Keep `internal/storetest/schema.sql` in step with `union-county-records/schema/ucrecords.sql`. When the Python schema changes, copy it and update the tests.
+- The reader checks the schema's major version only (`store.SchemaMajor`, the `user_version`). A minor change (additive: an index, table, view, nullable column or lookup value) needs no code change here, but the copied schema and the fixture are still updated. A major change (a table, column, view or FTS index removed, renamed or retyped; a value's meaning changed; an id derived another way) needs `SchemaMajor` raised and the reader's queries updated in the same change, with the owner's decision.
 - Each new command, flag or output format needs a test in `internal/cli` or its package, and a line in the README's comparison table.
 - Errors are wrapped with the operation that failed. User mistakes exit 2 with usage; runtime failures exit 1 with `error:` on stderr.
 - A change that adds or changes a GitHub Actions workflow, a release or a package adds its status badge to the top of `README.md`, directly under the title, in the same change. Remove the badge when its workflow is removed.
