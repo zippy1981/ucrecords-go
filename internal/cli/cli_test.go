@@ -219,19 +219,26 @@ func TestReportOutputs(t *testing.T) {
 }
 
 func TestGovernmentsCommand(t *testing.T) {
-	src := filepath.Join("..", "governments", "testdata", "sources.yaml")
-	code, out, _ := run(t, "governments", "--sources", src)
+	db := storetest.New(t)
+	code, out, _ := run(t, "governments", "--db", db)
 	if code != 0 || !strings.Contains(out, "3 governments, 2 working") {
 		t.Errorf("table: exit %d\n%s", code, out)
 	}
-	code, out, _ = run(t, "governments", "--sources", src, "--working", "--json")
+	code, out, _ = run(t, "governments", "--db", db, "--working", "--json")
 	var recs []map[string]any
 	if code != 0 || json.Unmarshal([]byte(out), &recs) != nil || len(recs) != 2 {
 		t.Errorf("working json: exit %d\n%s", code, out)
 	}
-	code, _, errw := run(t, "governments", "--sources", filepath.Join(t.TempDir(), "none.yaml"))
+	code, _, errw := run(t, "governments", "--db", filepath.Join(t.TempDir(), "none.sqlite"))
 	if code != 1 || errw == "" {
-		t.Errorf("missing sources: exit %d, stderr %q", code, errw)
+		t.Errorf("missing database: exit %d, stderr %q", code, errw)
+	}
+}
+
+// The governments come from the database alone, so the command takes no path to a registry file.
+func TestGovernmentsTakesNoRegistryFile(t *testing.T) {
+	if code, _, _ := run(t, "governments", "--path", "registry.file"); code != 2 {
+		t.Errorf("a registry file flag: exit %d, want 2 (usage)", code)
 	}
 }
 
@@ -240,7 +247,6 @@ func TestCommandsNeverWriteTheDatabase(t *testing.T) {
 	db := storetest.New(t)
 	srv := ollamaWith(t, storetest.Model)
 	before := fileDigest(t, db)
-	src := filepath.Join("..", "governments", "testdata", "sources.yaml")
 
 	runs := [][]string{
 		{"search", "bike", "--db", db, "-m", "keyword"},
@@ -248,7 +254,7 @@ func TestCommandsNeverWriteTheDatabase(t *testing.T) {
 		{"ask", "bike lane", "--db", db, "--ollama-url", srv.URL},
 		{"report", "meetings", "--db", db, "--summary"},
 		{"report", "meetings", "--db", db, "--missing", "--format", "markdown"},
-		{"governments", "--sources", src, "--json"},
+		{"governments", "--db", db, "--json"},
 	}
 	for _, args := range runs {
 		if code, _, errw := run(t, args...); code != 0 {

@@ -1,0 +1,42 @@
+package cli
+
+import (
+	"context"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/zippy1981/ucrecords-go/internal/mcpserver"
+)
+
+// runRPC answers JSON-RPC requests, one per line, on stdin and stdout (ucr rpc). It is the
+// transport for a web app or a script that calls the read-only tools without an MCP client. It
+// never downloads the database: a missing database is an error that says to run `ucr update`.
+func runRPC(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	flags := newFlagSet("rpc", stderr)
+	dbPath := flags.String("db", envOr("UCR_DB", defaultDBPath()), dbFlagHelp)
+	ollamaURL := flags.String("ollama-url", envOr("UCR_OLLAMA_URL", defaultOllamaURL),
+		"Ollama server for vector and hybrid search; without one, search falls back to keyword")
+	model := flags.String("model", envOr("UCR_MODEL", defaultModel), "embedding model name")
+	smallModel := flags.String("small-model", envOr("UCR_SMALL_MODEL", defaultSmallModel),
+		"the small embedding model, used when the default model is not available and the database has its run")
+	if _, err := parseArgs(flags, args); err != nil {
+		return flagFailed(err)
+	}
+
+	cfg := mcpserver.Config{
+		Version:    Version,
+		DBPath:     *dbPath,
+		OllamaURL:  *ollamaURL,
+		Model:      *model,
+		ModelGiven: flagSet(flags, "model") || os.Getenv("UCR_MODEL") != "",
+		SmallModel: *smallModel,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := mcpserver.ServeJSON(ctx, cfg, stdin, stdout); err != nil {
+		return fail(stderr, err)
+	}
+	return 0
+}

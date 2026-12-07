@@ -25,7 +25,7 @@ lower case with the accents removed: "Comité" folds to "comite".
    key built from a name uses the folded form, so "Bórough Council" and "Borough Council" give one
    key. Changing a key that already exists needs a backfill, with a dry run first.
 
-5. **Source ids are lowercase ASCII slugs.** An id in `sources.yaml` is lowercase ASCII with hyphens.
+5. **Source ids are lowercase ASCII slugs.** A government id (its `slug` in the `governments` table) is lowercase ASCII with hyphens.
    Two ids that fold to the same text are an error when the registry loads.
 
 6. **Classification of text ignores case.** Deciding a document's kind, its meeting type or a date

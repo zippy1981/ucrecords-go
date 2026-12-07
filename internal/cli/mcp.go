@@ -17,7 +17,6 @@ import (
 func runMCP(args []string, stderr io.Writer) int {
 	flags := newFlagSet("mcp", stderr)
 	dbPath := flags.String("db", envOr("UCR_DB", defaultDBPath()), dbFlagHelp)
-	sources := flags.String("sources", envOr("UCR_SOURCES", defaultSources), "path to sources.yaml")
 	ollamaURL := flags.String("ollama-url", envOr("UCR_OLLAMA_URL", defaultOllamaURL),
 		"Ollama server for vector and hybrid search")
 	model := flags.String("model", envOr("UCR_MODEL", defaultModel), "embedding model name")
@@ -30,16 +29,15 @@ func runMCP(args []string, stderr io.Writer) int {
 	}
 
 	server := mcpserver.New(mcpserver.Config{
-		Version:     Version,
-		DBPath:      *dbPath,
-		SourcesPath: *sources,
-		OllamaURL:   *ollamaURL,
-		Model:       *model,
-		ModelGiven:  flagSet(flags, "model") || os.Getenv("UCR_MODEL") != "",
-		SmallModel:  *smallModel,
-		Admin:       *admin,
-		FetchURL:    fetchURL(*noFetch),
-		UserAgent:   userAgent(),
+		Version:    Version,
+		DBPath:     *dbPath,
+		OllamaURL:  *ollamaURL,
+		Model:      *model,
+		ModelGiven: flagSet(flags, "model") || os.Getenv("UCR_MODEL") != "",
+		SmallModel: *smallModel,
+		Admin:      *admin,
+		FetchURL:   fetchURL(*noFetch),
+		UserAgent:  userAgent(),
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

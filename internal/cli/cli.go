@@ -1,6 +1,6 @@
 // Package cli implements the `ucr` command line. Every command here only reads: it opens the
-// published database read-only, reads sources.yaml, and asks a local Ollama server to embed a
-// question. None of them write to the database or to the data folder.
+// published database read-only and asks a local Ollama server to embed a question. None of them
+// write to the database or to the data folder.
 package cli
 
 import (
@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zippy1981/ucrecords-go/internal/governments"
 	"github.com/zippy1981/ucrecords-go/internal/jsonout"
 	"github.com/zippy1981/ucrecords-go/internal/ollama"
 	"github.com/zippy1981/ucrecords-go/internal/report"
@@ -33,7 +32,6 @@ const (
 	defaultOllamaURL  = "http://127.0.0.1:11434"
 	defaultModel      = "nomic-embed-text:v1.5"
 	defaultSmallModel = "all-minilm"
-	defaultSources    = "sources.yaml"
 )
 
 // dbDefaultHelp describes where the database is looked for by default, on each platform.
@@ -78,9 +76,12 @@ Usage:
   ucr search <query>   the same as ask, with the same options and output
   ucr report meetings [-g ID] [--since DATE] [--until DATE] [--missing] [--summary]
                       [--format table|csv|json|markdown] [-o FILE] [--db PATH]
-  ucr governments [--sources PATH] [--working] [--json]
-  ucr mcp [--admin] [--db PATH] [--sources PATH]
+  ucr governments [--db PATH] [--working] [--json]
+  ucr mcp [--admin] [--db PATH] [--no-fetch]
              serve the database to an MCP client over stdio (see the README)
+  ucr rpc [--db PATH] [--ollama-url URL] [--model NAME]
+             JSON-RPC 2.0, one request per line on stdin, one reply per line on stdout:
+             search_passages, report_meetings, list_governments, ping. Never downloads.
   ucr update [--db PATH] [--url URL]
              download the published database over the current one. A checksum file
              next to it (ucrecords.sqlite.sha256) must match, or a warning says it is missing.
@@ -90,7 +91,6 @@ Environment (flags override these):
   UCR_DB          database file. Default: %s
   UCR_OLLAMA_URL  Ollama server for vector search (default http://127.0.0.1:11434)
   UCR_MODEL       embedding model                 (default nomic-embed-text:v1.5)
-  UCR_SOURCES     sources.yaml path               (default sources.yaml)
 
 Exit codes: 0 success, 1 runtime error, 2 usage error.
 `
@@ -119,6 +119,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		code = runUpdate(args[1:], stdout, stderr)
 	case "mcp":
 		code = runMCP(args[1:], stderr)
+	case "rpc":
+		code = runRPC(args[1:], os.Stdin, stdout, stderr)
 	case "version", "--version":
 		fmt.Fprintln(stdout, "ucr", Version)
 		code = 0
@@ -425,38 +427,6 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	fmt.Fprintln(stdout, text)
-	return 0
-}
-
-func runGovernments(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("governments", stderr)
-	sources := fs.String("sources", envOr("UCR_SOURCES", defaultSources), "path to sources.yaml")
-	working := fs.Bool("working", false, "only governments with status working")
-	asJSON := fs.Bool("json", false, "print full records as JSON")
-
-	if _, err := parseArgs(fs, args); err != nil {
-		return flagFailed(err)
-	}
-	all, err := governments.Load(*sources)
-	if err != nil {
-		return fail(stderr, err)
-	}
-	list := all
-	if *working {
-		list = governments.Working(all)
-	}
-	if list == nil {
-		list = []governments.Government{} // JSON prints [] rather than null
-	}
-	if *asJSON {
-		text, err := marshalJSON(list)
-		if err != nil {
-			return fail(stderr, err)
-		}
-		fmt.Fprintln(stdout, text)
-		return 0
-	}
-	fmt.Fprintln(stdout, governments.Table(list))
 	return 0
 }
 

@@ -21,7 +21,7 @@ CREATE TABLE government_type (
 
 CREATE TABLE platform (
     id          INTEGER PRIMARY KEY,
-    name        TEXT NOT NULL UNIQUE      -- the sources.yaml platform, e.g. 'civicplus_agendacenter'
+    name        TEXT NOT NULL UNIQUE      -- the registry's platform, e.g. 'civicplus_agendacenter'
 );
 
 CREATE TABLE document_kind (
@@ -45,14 +45,14 @@ CREATE TABLE meeting_type (
 
 CREATE TABLE governments (
     id                  INTEGER PRIMARY KEY,
-    slug                TEXT NOT NULL UNIQUE,   -- sources.yaml id, e.g. 'cranford'
+    slug                TEXT NOT NULL UNIQUE,   -- the registry's id, e.g. 'cranford'
     name                TEXT NOT NULL,
     government_type_id  INTEGER NOT NULL REFERENCES government_type(id),
     platform_id         INTEGER NOT NULL REFERENCES platform(id),
-    status              TEXT NOT NULL,          -- sources.yaml: working | pending
+    status              TEXT NOT NULL,          -- working | pending
     index_url           TEXT,                   -- the page the adapter lists from
     verify              INTEGER NOT NULL DEFAULT 0 CHECK (verify IN (0, 1)),  -- 1 = inferred, check it
-    notes               TEXT                    -- free text from sources.yaml
+    notes               TEXT                    -- free text from the registry
 );
 
 -- One row per meeting: the agenda, the minutes and the attachments that belong to it together.

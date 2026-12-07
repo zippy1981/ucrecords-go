@@ -74,9 +74,10 @@ ucr ask "bike lane" -m hybrid -f table
 | `ucr search <query>` | The same as `ask`, with the same options and output. |
 | `ucr ask <question>` | Cited passages for a question. `-m keyword`, `vector` or `hybrid`. With no `-m`, hybrid is used when the embedding model is installed in Ollama; otherwise `ucr` says it is reverting to keyword search. No answer is generated. |
 | `ucr report meetings` | Agendas and minutes, one row each, with meeting date, posted date, lead time, meeting type and meeting id. `--summary`, `--missing`, `--since`, `--until`, `--format table\|csv\|json\|markdown`, `-o FILE`. |
-| `ucr governments` | The governments in `sources.yaml`, with platform and status. `--working`, `--json`. |
+| `ucr governments` | The governments in the database, with type, platform, status and index page. `--working`, `--json`. |
 | `ucr update` | Download the published database over the current one (see above). |
 | `ucr mcp` | Serve the database to an MCP client over stdio (see [MCP](#mcp-ai-assistants)). |
+| `ucr rpc` | Answer JSON-RPC 2.0 requests, one per line, on stdin and stdout, for a web app or script (see [ucr rpc](#ucr-rpc)). Never downloads. |
 | `ucr version` | The build version. |
 
 Flags can come before or after the query. `-g` takes a government id or name (`cranford`, `Township of Cranford`), in any case and with or without accents, or a comma-separated list of them (`-g cranford,roselle-park`), `-l` a limit, `-f` the output format for `ask` and `search` (`list`, `table`, `json` or `csv`), and `-k` a document kind (repeatable: `-k minutes -k agenda`). `--since` and `--until` take meeting dates as `YYYY-MM-DD`. Filters apply before ranking. Run `ucr help` for the full list.
@@ -90,9 +91,25 @@ Each `ask` result shows the government, body, date, page range, a score, the sou
 | Database | `--db` | `UCR_DB` | `$HOME/.ucrecords/data/ucrecords.sqlite` (Windows: `%USERPROFILE%\.ucrecords\data\ucrecords.sqlite`) |
 | Ollama server | `--ollama-url` | `UCR_OLLAMA_URL` | `http://127.0.0.1:11434` |
 | Embedding model | `--model` | `UCR_MODEL` | `nomic-embed-text:v1.5` |
-| `sources.yaml` | `--sources` | `UCR_SOURCES` | `sources.yaml` |
 
 The defaults match the pinned values in the Python project's `config.toml`. If that file changes, pass the new values.
+
+## ucr rpc
+
+`ucr rpc` answers JSON-RPC 2.0 requests with one JSON object per line: it reads a request from stdin and writes its reply to stdout, in order. It is for a process that is not an MCP client, such as a web app's CGI script, and it runs the same functions as the MCP tools.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `search_passages` | the same fields as the MCP tool: `question`, `mode`, `government`, `kinds`, `since`, `until`, `limit` | the same as the MCP tool, with `mode_used`, `notice` and cited `passages` |
+| `report_meetings` | `government`, `since`, `until`, `missing_posted`, `summary` | `rows` or `summary` |
+| `list_governments` | `working_only` | `governments` |
+| `ping` | none | `version` |
+
+```sh
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"search_passages","params":{"question":"bike lane"}}' | ucr rpc
+```
+
+Hybrid search is the default. When no Ollama server answers, or the model is not installed, the search falls back to keyword search and the result says so in `notice`. Set `--ollama-url` (or `UCR_OLLAMA_URL`) to use vector search when Ollama is present. A request without an `id` gets no reply. Errors use the JSON-RPC codes: `-32700` parse error, `-32600` invalid request, `-32601` unknown method, `-32602` invalid params, and `-32000` when a tool fails. The command never downloads the database: a missing database is an error that says to run `ucr update`.
 
 ## Claude Desktop extension (.mcpb)
 
@@ -110,7 +127,7 @@ Its tools (the search result is an object: `mode_used`, `notice`, and `passages`
 | --- | --- |
 | `search_passages(question, mode, government, kinds, since, until, limit)` | Cited passages, the same as `ucr ask`. `mode` defaults to `hybrid`. When the default embedding model is not installed, the search uses the small run (`all-minilm`) if the database has it, and otherwise runs as `keyword`; either way the result says so in `notice`. `ucr mcp --model` names the model, and `--small-model` the fallback. An explicit `hybrid` or `vector` with no model is an error. `kinds` are document kinds (`minutes`, `agenda`, …). `since` and `until` are meeting dates. `limit` is 1 to 25, default 5. |
 | `report_meetings(government, since, until, missing_posted, summary)` | Agendas and minutes with their meeting and posted dates and the days between them, as `ucr report meetings`. `summary` gives one line per government. |
-| `list_governments(working_only)` | The governments in `sources.yaml`, with name, type, platform and status. |
+| `list_governments(working_only)` | The governments in the database, with name, type, platform and status. |
 | `update_database(force)` | Start a download of the published database in the background, or report the progress or outcome of one. The copy is replaced only after its checksum and schema checks pass. It refuses when the local copy was downloaded in the last hour, unless `force` is true. Calls never wait for the download, so the first call after a fresh install reports `downloading` until it finishes. |
 
 With `--admin` it also offers `minutes_status` (the latest minutes per government and the days between the meeting and its posting) and `get_document` (one document's full record, including the source data). Both are reads. Admin mode shows more of the record, so enable it only for a client you trust.
@@ -152,7 +169,7 @@ The Python tool is the reference. On a real database build, the keyword and hybr
 | `ask -m vector` / `hybrid` | `ask -m vector` / `hybrid` | The Go port scans the stored embeddings. The Python tool used its sqlite-vec index in the comparison above, and the rankings matched. With no `-m`, the Go port falls back to keyword search when the model is not installed. |
 | `report meetings` | `report meetings` | Same rows and summary. |
 | `mcp` | `mcp` | The read-only tools and `--admin` reads. The Python `add_document` tool, which writes, is not ported. |
-| `governments` | `governments` | Lists `sources.yaml` only. The Python tool also reports which towns have a collection adapter; that is not ported. |
+| `governments` | `governments` | Lists the governments in the database. The Python tool also reports which towns have a collection adapter; that is not ported. |
 
 Only in this tool: `update` (download the published database, with checksum checks).
 

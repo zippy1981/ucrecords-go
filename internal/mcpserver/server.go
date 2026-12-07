@@ -21,7 +21,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/zippy1981/ucrecords-go/internal/dbfetch"
-	"github.com/zippy1981/ucrecords-go/internal/governments"
 	"github.com/zippy1981/ucrecords-go/internal/ollama"
 	"github.com/zippy1981/ucrecords-go/internal/report"
 	"github.com/zippy1981/ucrecords-go/internal/search"
@@ -30,11 +29,10 @@ import (
 
 // Config says where the data is and which tools to offer.
 type Config struct {
-	Version     string
-	DBPath      string
-	SourcesPath string
-	OllamaURL   string
-	Model       string
+	Version   string
+	DBPath    string
+	OllamaURL string
+	Model     string
 	// ModelGiven is true when the model was named at startup. The small run is then not used as
 	// a fallback, as the CLI does not use it when --model is given.
 	ModelGiven bool
@@ -71,9 +69,14 @@ type probe struct {
 	reason string
 }
 
+// newService returns the state the tools share, bound to cfg.
+func newService(cfg Config) *service {
+	return &service{cfg: cfg, probes: map[string]probe{}}
+}
+
 // New creates the server with its tools bound to cfg.
 func New(cfg Config) *mcp.Server {
-	svc := &service{cfg: cfg, probes: map[string]probe{}}
+	svc := newService(cfg)
 	if cfg.FetchURL != "" {
 		// Start the download now, when the database is missing or in an older schema, so the first
 		// tool call does not wait for it.
@@ -89,7 +92,7 @@ func New(cfg Config) *mcp.Server {
 		Name: "search_passages",
 		Description: "Find passages relevant to a question, each citing its source page. The same as " +
 			"ask. mode: hybrid (default; keyword when the embedding model is not installed, with a " +
-			"notice), keyword, or vector. government: a sources.yaml id. kinds: agenda, minutes, " +
+			"notice), keyword, or vector. government: a government id from list_governments. kinds: agenda, minutes, " +
 			"attachment, resolution, ordinance, video or other. since and until: meeting dates, YYYY-MM-DD.",
 	}, svc.searchPassages)
 	mcp.AddTool(server, &mcp.Tool{
@@ -552,12 +555,14 @@ type GovernmentList struct {
 }
 
 func (s *service) listGovernments(_ context.Context, _ *mcp.CallToolRequest, in GovernmentsInput) (*mcp.CallToolResult, GovernmentList, error) {
-	all, err := governments.Load(s.cfg.SourcesPath)
+	db, err := s.open()
 	if err != nil {
 		return nil, GovernmentList{}, err
 	}
-	if in.WorkingOnly {
-		all = governments.Working(all)
+	defer db.Close()
+	all, err := store.Governments(db, in.WorkingOnly)
+	if err != nil {
+		return nil, GovernmentList{}, err
 	}
 	out := make([]Government, 0, len(all))
 	for _, g := range all {

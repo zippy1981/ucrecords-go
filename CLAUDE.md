@@ -21,7 +21,6 @@ cmd/ucr/              entry point (main only)
 internal/cli/         commands, flags, exit codes
 internal/search/      passage ranking (keyword, vector, hybrid), page search, output formats
 internal/report/      meeting report rows, summary, output formats
-internal/governments/ sources.yaml reader
 internal/store/       read-only open and table checks
 internal/ollama/      query embedding through a local Ollama server
 internal/storetest/   synthetic test database; schema.sql is copied from union-county-records

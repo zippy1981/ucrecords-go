@@ -17,8 +17,6 @@ import (
 	"github.com/zippy1981/ucrecords-go/internal/storetest"
 )
 
-const sources = "../governments/testdata/sources.yaml"
-
 // connect runs a server with cfg and returns a client session to it.
 func connect(t *testing.T, cfg Config) *mcp.ClientSession {
 	t.Helper()
@@ -100,7 +98,7 @@ func toolNames(t *testing.T, s *mcp.ClientSession) []string {
 }
 
 func TestDefaultToolsAreTheReadOnlyOnes(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	s := connect(t, Config{DBPath: storetest.New(t)})
 	got := strings.Join(toolNames(t, s), ",")
 	if got != "list_governments,report_meetings,search_passages,update_database" {
 		t.Errorf("tools = %s", got)
@@ -108,7 +106,7 @@ func TestDefaultToolsAreTheReadOnlyOnes(t *testing.T) {
 }
 
 func TestAdminAddsTheAdminReadsAndNeverAnUpdate(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, Admin: true})
+	s := connect(t, Config{DBPath: storetest.New(t), Admin: true})
 	got := strings.Join(toolNames(t, s), ",")
 	if got != "get_document,list_governments,minutes_status,report_meetings,search_passages,update_database" {
 		t.Errorf("admin tools = %s", got)
@@ -160,7 +158,7 @@ func status(t *testing.T, s *mcp.ClientSession, force bool) UpdateResult {
 func TestMissingDatabaseIsFetchedInTheBackground(t *testing.T) {
 	srv, hits := serveFile(t, storetest.New(t))
 	path := filepath.Join(t.TempDir(), "data", "ucrecords.sqlite")
-	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL, UserAgent: "ucr-test"})
+	s := connect(t, Config{DBPath: path, FetchURL: srv.URL, UserAgent: "ucr-test"})
 	// Calls never wait for the download. Until it is done they fail and say it is downloading.
 	waitFor(t, "the search to work", func() bool {
 		res := call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword"}, nil)
@@ -178,7 +176,7 @@ func TestMissingDatabaseIsFetchedInTheBackground(t *testing.T) {
 func TestCallWhileDownloadingSaysSo(t *testing.T) {
 	srv, _ := serveFile(t, storetest.New(t))
 	path := filepath.Join(t.TempDir(), "ucrecords.sqlite")
-	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL})
+	s := connect(t, Config{DBPath: path, FetchURL: srv.URL})
 	// Whether the call lands before or after the download, it must not block, and an error must
 	// say why the database is not there yet.
 	res := call(t, s, "report_meetings", map[string]any{}, nil)
@@ -194,7 +192,7 @@ func TestOlderSchemaIsReplacedInTheBackground(t *testing.T) {
 	srv, hits := serveFile(t, storetest.New(t))
 	path := filepath.Join(t.TempDir(), "old.sqlite")
 	createOld(t, path)
-	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL})
+	s := connect(t, Config{DBPath: path, FetchURL: srv.URL})
 	waitFor(t, "the report to work", func() bool {
 		var res ReportResult
 		return !call(t, s, "report_meetings", map[string]any{}, &res).IsError
@@ -206,7 +204,7 @@ func TestOlderSchemaIsReplacedInTheBackground(t *testing.T) {
 
 func TestNoFetchKeepsTheErrorAndTheHint(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "absent.sqlite")
-	s := connect(t, Config{DBPath: path, SourcesPath: sources})
+	s := connect(t, Config{DBPath: path})
 	res := call(t, s, "report_meetings", map[string]any{}, nil)
 	if !res.IsError || !strings.Contains(errorText(res), "ucr update") {
 		t.Errorf("error %q; want the ucr update hint", errorText(res))
@@ -225,7 +223,7 @@ func TestUpdateDatabaseRespectsTheCooldown(t *testing.T) {
 	if err := os.WriteFile(path, body, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL})
+	s := connect(t, Config{DBPath: path, FetchURL: srv.URL})
 	if got := status(t, s, false); got.Status != "current" || hits.Load() != 0 {
 		t.Fatalf("within the cooldown: %+v, downloads %d", got, hits.Load())
 	}
@@ -244,7 +242,7 @@ func TestUpdateDatabaseReportsAMismatchedChecksum(t *testing.T) {
 	if err := os.WriteFile(path+".sha256", []byte(strings.Repeat("0", 64)+"  x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s := connect(t, Config{DBPath: path, SourcesPath: sources, FetchURL: srv.URL})
+	s := connect(t, Config{DBPath: path, FetchURL: srv.URL})
 	waitFor(t, "the failure", func() bool { return status(t, s, false).Status == "failed" })
 	if got := status(t, s, false); !strings.Contains(got.Message, "checksum mismatch") {
 		t.Errorf("message %q; want a checksum mismatch", got.Message)
@@ -255,14 +253,14 @@ func TestUpdateDatabaseReportsAMismatchedChecksum(t *testing.T) {
 }
 
 func TestUpdateDatabaseIsOffWithNoFetch(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	s := connect(t, Config{DBPath: storetest.New(t)})
 	if got := status(t, s, true); got.Status != "off" {
 		t.Errorf("status %q; want off", got.Status)
 	}
 }
 
 func TestSearchKeywordCitesItsSource(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	s := connect(t, Config{DBPath: storetest.New(t)})
 	var res SearchResult
 	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword"}, &res)
 	if res.ModeUsed != "keyword" || res.Notice != nil {
@@ -280,7 +278,7 @@ func TestSearchKeywordCitesItsSource(t *testing.T) {
 
 func TestDefaultModeIsHybridWhenTheModelIsInstalled(t *testing.T) {
 	srv := fakeOllama(t, storetest.Model)
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, OllamaURL: srv.URL, Model: storetest.Model})
+	s := connect(t, Config{DBPath: storetest.New(t), OllamaURL: srv.URL, Model: storetest.Model})
 	var res SearchResult
 	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
 	if res.ModeUsed != "hybrid" || res.Notice != nil {
@@ -293,7 +291,7 @@ func TestDefaultModeIsHybridWhenTheModelIsInstalled(t *testing.T) {
 
 func TestDefaultModeRevertsToKeywordWithANotice(t *testing.T) {
 	srv := fakeOllama(t, "some-other-model:latest")
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, OllamaURL: srv.URL, Model: storetest.Model})
+	s := connect(t, Config{DBPath: storetest.New(t), OllamaURL: srv.URL, Model: storetest.Model})
 	var res SearchResult
 	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
 	if res.ModeUsed != "keyword" || res.Notice == nil || !strings.Contains(*res.Notice, "reverting to keyword search") {
@@ -308,7 +306,7 @@ func TestDefaultModeRevertsWhenNoServerAnswers(t *testing.T) {
 	srv := fakeOllama(t)
 	url := srv.URL
 	srv.Close()
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, OllamaURL: url, Model: storetest.Model})
+	s := connect(t, Config{DBPath: storetest.New(t), OllamaURL: url, Model: storetest.Model})
 	var res SearchResult
 	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
 	if res.Notice == nil || !strings.Contains(*res.Notice, "no Ollama server") {
@@ -318,7 +316,7 @@ func TestDefaultModeRevertsWhenNoServerAnswers(t *testing.T) {
 
 func TestExplicitHybridWithNoModelIsAnError(t *testing.T) {
 	srv := fakeOllama(t)
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, OllamaURL: srv.URL, Model: storetest.Model})
+	s := connect(t, Config{DBPath: storetest.New(t), OllamaURL: srv.URL, Model: storetest.Model})
 	res := call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "hybrid"}, nil)
 	if !res.IsError || !strings.Contains(errorText(res), "no embedding model found") {
 		t.Errorf("explicit hybrid did not fail: %q", errorText(res))
@@ -326,7 +324,7 @@ func TestExplicitHybridWithNoModelIsAnError(t *testing.T) {
 }
 
 func TestSearchFilters(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	s := connect(t, Config{DBPath: storetest.New(t)})
 	var res SearchResult
 	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword", "government": "example-city"}, &res)
 	if len(res.Passages) != 1 || res.Passages[0].GovernmentID != "example-city" {
@@ -345,7 +343,7 @@ func TestSearchFilters(t *testing.T) {
 }
 
 func TestSearchRejectsBadFilters(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	s := connect(t, Config{DBPath: storetest.New(t)})
 	for _, args := range []map[string]any{
 		{"question": "x", "kinds": []string{"budget"}},
 		{"question": "x", "since": "01/03/2026"},
@@ -358,7 +356,7 @@ func TestSearchRejectsBadFilters(t *testing.T) {
 }
 
 func TestReportMeetingsRowsAndSummary(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	s := connect(t, Config{DBPath: storetest.New(t)})
 	var rows ReportResult
 	call(t, s, "report_meetings", map[string]any{}, &rows)
 	if len(rows.Rows) != 3 {
@@ -381,7 +379,7 @@ func TestReportMeetingsRowsAndSummary(t *testing.T) {
 }
 
 func TestListGovernmentsWorkingOnly(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	s := connect(t, Config{DBPath: storetest.New(t)})
 	var all, working GovernmentList
 	call(t, s, "list_governments", nil, &all)
 	call(t, s, "list_governments", map[string]any{"working_only": true}, &working)
@@ -391,7 +389,7 @@ func TestListGovernmentsWorkingOnly(t *testing.T) {
 }
 
 func TestMinutesStatusDaysToPost(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, Admin: true})
+	s := connect(t, Config{DBPath: storetest.New(t), Admin: true})
 	var res MinutesList
 	call(t, s, "minutes_status", nil, &res)
 	if len(res.Minutes) != 1 || res.Minutes[0].DaysToPost == nil || *res.Minutes[0].DaysToPost != 3 {
@@ -400,7 +398,7 @@ func TestMinutesStatusDaysToPost(t *testing.T) {
 }
 
 func TestGetDocumentReturnsTheRecordOrAnEmptyObject(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, Admin: true})
+	s := connect(t, Config{DBPath: storetest.New(t), Admin: true})
 	var rec map[string]any
 	call(t, s, "get_document", map[string]any{"sha256": "aa11" + strings.Repeat("0", 60)}, &rec)
 	if rec["government_id"] != "example-town" {
@@ -416,7 +414,7 @@ func TestGetDocumentReturnsTheRecordOrAnEmptyObject(t *testing.T) {
 func TestMissingDatabaseSaysHowToGetOne(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "absent.sqlite")
-	s := connect(t, Config{DBPath: path, SourcesPath: sources})
+	s := connect(t, Config{DBPath: path})
 	for _, tc := range []struct {
 		tool string
 		args map[string]any
@@ -437,7 +435,7 @@ func TestMissingDatabaseSaysHowToGetOne(t *testing.T) {
 
 func TestOlderSchemaSaysToReplaceIt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.sqlite")
-	s := connect(t, Config{DBPath: path, SourcesPath: sources})
+	s := connect(t, Config{DBPath: path})
 	// Create an old-schema file with a documents table only.
 	createOld(t, path)
 	res := call(t, s, "report_meetings", map[string]any{}, nil)
@@ -447,7 +445,7 @@ func TestOlderSchemaSaysToReplaceIt(t *testing.T) {
 }
 
 func TestGovernmentArgumentIgnoresCaseAndAccents(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	s := connect(t, Config{DBPath: storetest.New(t)})
 	var res SearchResult
 	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword", "government": "EXAMPLE-CITY"}, &res)
 	if len(res.Passages) != 1 || res.Passages[0].GovernmentID != "example-city" {
@@ -461,7 +459,7 @@ func TestGovernmentArgumentIgnoresCaseAndAccents(t *testing.T) {
 }
 
 func TestGovernmentArgumentTakesAList(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources})
+	s := connect(t, Config{DBPath: storetest.New(t)})
 	var res SearchResult
 	call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "keyword", "government": "example-town, EXAMPLE-CITY"}, &res)
 	if len(res.Passages) != 2 {
@@ -479,7 +477,7 @@ func smallRunDB(t *testing.T) string {
 func TestDefaultModelMissingUsesTheSmallRun(t *testing.T) {
 	srv := fakeOllama(t, storetest.SmallModel)
 	s := connect(t, Config{
-		DBPath: smallRunDB(t), SourcesPath: sources,
+		DBPath:    smallRunDB(t),
 		OllamaURL: srv.URL, Model: storetest.Model, SmallModel: storetest.SmallModel,
 	})
 	var res SearchResult
@@ -495,7 +493,7 @@ func TestDefaultModelMissingUsesTheSmallRun(t *testing.T) {
 func TestNamedModelDoesNotFallBackToTheSmallRun(t *testing.T) {
 	srv := fakeOllama(t, storetest.SmallModel)
 	s := connect(t, Config{
-		DBPath: smallRunDB(t), SourcesPath: sources,
+		DBPath:    smallRunDB(t),
 		OllamaURL: srv.URL, Model: storetest.Model, SmallModel: storetest.SmallModel, ModelGiven: true,
 	})
 	var res SearchResult
@@ -508,7 +506,7 @@ func TestNamedModelDoesNotFallBackToTheSmallRun(t *testing.T) {
 func TestNoSmallRunInTheDatabaseRevertsToKeyword(t *testing.T) {
 	srv := fakeOllama(t, storetest.SmallModel)
 	s := connect(t, Config{
-		DBPath: storetest.New(t), SourcesPath: sources,
+		DBPath:    storetest.New(t),
 		OllamaURL: srv.URL, Model: storetest.Model, SmallModel: storetest.SmallModel,
 	})
 	var res SearchResult
@@ -521,7 +519,7 @@ func TestNoSmallRunInTheDatabaseRevertsToKeyword(t *testing.T) {
 // Every tool must have an object as its input and output schema: the MCP clients reject a tools/list
 // that has an array output, and a client then shows the whole server as failed to start.
 func TestEveryToolHasObjectSchemas(t *testing.T) {
-	s := connect(t, Config{DBPath: storetest.New(t), SourcesPath: sources, Admin: true})
+	s := connect(t, Config{DBPath: storetest.New(t), Admin: true})
 	list, err := s.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
