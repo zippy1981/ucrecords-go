@@ -111,6 +111,25 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"search_passages","params":{"que
 
 Hybrid search is the default. When no Ollama server answers, or the model is not installed, the search falls back to keyword search and the result says so in `notice`. Set `--ollama-url` (or `UCR_OLLAMA_URL`) to use vector search when Ollama is present. A request without an `id` gets no reply. Errors use the JSON-RPC codes: `-32700` parse error, `-32600` invalid request, `-32601` unknown method, `-32602` invalid params, and `-32000` when a tool fails. The command never downloads the database: a missing database is an error that says to run `ucr update`.
 
+### Profiling ucr rpc
+
+Set `UCR_PROFILE_DIR` to an existing directory to profile each `ucr rpc` run. Each run writes three files there, named `ucr-rpc-<UTC time>-<pid>`:
+
+| File | Contents |
+| --- | --- |
+| `.cpu.pprof` | CPU profile |
+| `.allocs.pprof` | heap profile: allocations and in-use memory, sampled every 64 KB |
+| `.json` | wall time, CPU time, Go memory, `VmPeak`/`VmHWM` and threads from `/proc`, resource limits, and `GOMAXPROCS`, `GOGC`, `GOMEMLIMIT`, `GODEBUG` and `MALLOC_ARENA_MAX` |
+
+The directory is never created, and the files never hold request text. Without the variable, or with a missing directory, nothing is written and the reply is the same. The profiles carry their own function names, so `go tool pprof` reads them on another machine without the binary:
+
+```sh
+go tool pprof -top ucr-rpc-*.cpu.pprof         # several runs merge into one report
+go tool pprof -sample_index=alloc_space -top ucr-rpc-*.allocs.pprof
+```
+
+SQLite's own memory (`modernc.org/sqlite`) is outside the Go heap. Compare `go_memory` with `proc_status_kb` in the summary to see it.
+
 ## Claude Desktop extension (.mcpb)
 
 The release assets include `ucrecords-<version>-<platform>.mcpb` for Linux, macOS (arm64) and Windows, a single file that Claude Desktop can install as an extension. It runs the same read-only tools as `ucr mcp` (`search_passages`, `report_meetings`, `list_governments`). To build one for your machine, run `make mcpb VERSION=0.1.0` (Linux or macOS); the file is written to `dist/`.

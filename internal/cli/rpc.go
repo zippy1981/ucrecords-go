@@ -35,8 +35,11 @@ func runRPC(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	prof := startProfile("rpc", stderr) // only when UCR_PROFILE_DIR is set; see profile.go
+	code := 0
 	if err := mcpserver.ServeJSON(ctx, cfg, stdin, stdout); err != nil {
-		return fail(stderr, err)
+		code = fail(stderr, err)
 	}
-	return 0
+	prof.stop(code)
+	return code
 }
