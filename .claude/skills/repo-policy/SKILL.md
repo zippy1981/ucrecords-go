@@ -49,5 +49,8 @@ blocker.
 - [ ] A workflow, release or package change adds or updates its badge at the top of `README.md`.
 - [ ] `internal/storetest/schema.sql` matches `union-county-records/schema/ucrecords.sql`, or the
       difference is recorded in the PR.
+- [ ] A schema change is classed as minor (additive: no code change, the copy and fixture follow) or
+      major (a reader relies on it: `store.SchemaMajor` is raised, the queries are updated, and the owner
+      has decided). The reader checks only the major. See CLAUDE.md, "Schema versions".
 - [ ] Changes to agents, skills or `CLAUDE.md` are checked by governance.
 - [ ] Commits and pull requests are made only when asked. `main` takes squash merges only.

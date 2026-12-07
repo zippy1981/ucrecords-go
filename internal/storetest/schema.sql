@@ -1,4 +1,4 @@
--- Copied from union-county-records schema/ucrecords.sql (issue-140-governments-registry, schema version 3). Keep in sync with the Python pipeline.
+-- Copied from union-county-records schema/ucrecords.sql (schema version 3.1). Keep in sync with the Python pipeline.
 -- Applied with sqldef:  sqlite3def --file schema/ucrecords.sql data/ucrecords.sqlite
 -- Then schema/lookups.sql is applied: it holds the static rows of the lookup tables.
 -- Edit this file, never hand-run ALTERs. `make schema-plan` shows the diff first.
@@ -206,6 +206,18 @@ CREATE TABLE chunks (
 
 CREATE INDEX chunks_document ON chunks (document_id);
 CREATE INDEX chunks_set ON chunks (chunk_set_id);
+-- Schema 3.1: ask and search filter documents by kind and by meeting date.
+CREATE INDEX documents_kind ON documents (kind_id);
+CREATE INDEX documents_date ON documents (meeting_date);
+
+-- The schema version as this database records it. user_version holds the major version; the minor is
+-- here, so a minor change does not change user_version and older readers keep working. serve writes
+-- the one row.
+CREATE TABLE schema_info (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    major   INTEGER NOT NULL,
+    minor   INTEGER NOT NULL
+);
 
 -- The model that made the vectors, and how to check it. One row per build that had embeddings.
 -- digest: Ollama's digest for the tag on the machine that embedded. canary_vector: the vector of

@@ -64,13 +64,19 @@ func RequireTable(db *sql.DB, name string) error {
 	return nil
 }
 
-// SchemaVersion is the schema version this tool reads. It is the number in schema/VERSION of
-// union-county-records, stored in the database as PRAGMA user_version.
-const SchemaVersion = 3
+// SchemaMajor is the major schema version this tool reads. It is stored in the database as PRAGMA
+// user_version, and a database with any other major is refused: a major change is one a reader
+// relies on. SchemaMinor is the minor this tool was built against, for reference only. A minor is
+// additive (a new index, table or view), so every minor of SchemaMajor is read. See CLAUDE.md,
+// "Schema versions" in union-county-records.
+const (
+	SchemaMajor = 3
+	SchemaMinor = 1
+)
 
-// RequireCurrentSchema returns an error unless the database is at the schema version this tool reads.
-// A database built before the version stamp has no version (0), and one from a newer build has a
-// higher number; both say which side to update.
+// RequireCurrentSchema returns an error unless the database has the major schema version this tool
+// reads. Any minor is accepted. A database with no version (0) predates the stamp, and one with another
+// major is from a different schema generation; each message says which side to update.
 func RequireCurrentSchema(db *sql.DB) error {
 	if err := RequireTable(db, "document_info"); err != nil {
 		return fmt.Errorf("the database is in an older schema (no document_info view); rebuild it with a current `ucrecords serve`")
@@ -81,11 +87,11 @@ func RequireCurrentSchema(db *sql.DB) error {
 	}
 	switch {
 	case version == 0:
-		return fmt.Errorf("the database has no schema version (built before version %d); rebuild it with `ucrecords serve`", SchemaVersion)
-	case version < SchemaVersion:
-		return fmt.Errorf("the database is schema version %d and this ucr reads version %d; rebuild it with `ucrecords serve`", version, SchemaVersion)
-	case version > SchemaVersion:
-		return fmt.Errorf("the database is schema version %d and this ucr reads version %d; update ucr", version, SchemaVersion)
+		return fmt.Errorf("the database has no schema version (built before version %d); rebuild it with `ucrecords serve`", SchemaMajor)
+	case version < SchemaMajor:
+		return fmt.Errorf("the database is schema major version %d and this ucr reads major version %d; rebuild it with `ucrecords serve`", version, SchemaMajor)
+	case version > SchemaMajor:
+		return fmt.Errorf("the database is schema major version %d and this ucr reads major version %d; update ucr", version, SchemaMajor)
 	}
 	return nil
 }

@@ -112,8 +112,8 @@ func TestRequireCurrentSchemaChecksTheVersion(t *testing.T) {
 		want    string
 	}{
 		{0, "no schema version"},
-		{1, fmt.Sprintf("schema version 1 and this ucr reads version %d", SchemaVersion)},
-		{SchemaVersion + 1, "update ucr"},
+		{1, fmt.Sprintf("major version 1 and this ucr reads major version %d", SchemaMajor)},
+		{SchemaMajor + 1, "update ucr"},
 	} {
 		if _, err := writable.Exec(fmt.Sprintf("PRAGMA user_version = %d", tc.version)); err != nil {
 			t.Fatal(err)
@@ -126,6 +126,43 @@ func TestRequireCurrentSchemaChecksTheVersion(t *testing.T) {
 		fresh.Close()
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("version %d: want an error containing %q, got %v", tc.version, tc.want, err)
+		}
+	}
+}
+
+// Only the major version is checked: a database of this major with a newer minor is read, and a
+// database of another major is refused, with both majors in the message.
+func TestRequireCurrentSchemaChecksOnlyTheMajor(t *testing.T) {
+	path := storetest.New(t)
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec("UPDATE schema_info SET minor = 9"); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := RequireCurrentSchema(db); err != nil {
+		t.Errorf("a newer minor of the same major should be read: %v", err)
+	}
+	for _, major := range []int{2, SchemaMajor + 1} {
+		if _, err := raw.Exec(fmt.Sprintf("PRAGMA user_version = %d", major)); err != nil {
+			t.Fatal(err)
+		}
+		fresh, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = RequireCurrentSchema(fresh)
+		fresh.Close()
+		want := fmt.Sprintf("major version %d and this ucr reads major version %d", major, SchemaMajor)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("major %d: error = %v; want %q", major, err, want)
 		}
 	}
 }

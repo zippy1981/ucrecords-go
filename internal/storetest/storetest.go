@@ -25,9 +25,12 @@ var lookups string
 // Model is the embedding model name used in the fixture, with 3 dimensions.
 const Model = "test-embed"
 
-// SchemaVersion is the schema version the fixture is built at (PRAGMA user_version). It matches
+// SchemaMajor and SchemaMinor are the schema version the fixture is built at. It matches
 // schema/VERSION in union-county-records.
-const SchemaVersion = 3
+const (
+	SchemaMajor = 3
+	SchemaMinor = 1
+)
 
 // SmallModel and SmallSet name a second embedding run on a second chunk set, added by AddSmallSet.
 const (
@@ -94,7 +97,10 @@ func New(t testing.TB) string {
 	if _, err := db.Exec(lookups); err != nil {
 		t.Fatalf("apply lookups: %v", err)
 	}
-	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion)); err != nil {
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", SchemaMajor)); err != nil {
+		t.Fatalf("set schema version: %v", err)
+	}
+	if _, err := db.Exec(fmt.Sprintf("INSERT INTO schema_info (id, major, minor) VALUES (1, %d, %d)", SchemaMajor, SchemaMinor)); err != nil {
 		t.Fatalf("set schema version: %v", err)
 	}
 	for _, stmt := range fixtureSQL() {
