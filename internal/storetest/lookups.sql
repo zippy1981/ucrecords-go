@@ -5,7 +5,7 @@
 -- Add a value here before a document, page or meeting can use it; a build stops on a value that
 -- is not listed. Ids are fixed: never renumber a row that a release has used.
 --
--- The platform list comes from sources.yaml (every government's platform), and the government
+-- The platform list is every government's platform in the pipeline's registry, and the government
 -- type list too. Check both when a new government or platform is added.
 
 INSERT INTO government_type (id, name) VALUES

@@ -140,7 +140,8 @@ func fixtureSQL() []string {
 var fixture = []string{
 	`INSERT INTO governments (id, slug, name, government_type_id, platform_id, status) VALUES
 		(1, 'example-town', 'Township of Example', 5, 1, 'working'),
-		(2, 'example-city', 'City of Sample', 2, 11, 'working')`,
+		(2, 'example-city', 'City of Sample', 2, 11, 'working'),
+		(4, 'example-village', 'Village of Pending', 4, 3, 'pending')`,
 
 	`INSERT INTO meetings (id, meeting_key, government_id, body, meeting_date, meeting_type_id, platform_key) VALUES
 		(1, 'example-town:township-committee:2026-03-02', 1, 'Township Committee', '2026-03-02', 6, NULL),
