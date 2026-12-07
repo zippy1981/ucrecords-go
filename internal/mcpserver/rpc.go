@@ -106,13 +106,24 @@ func typed[In, Out any](fn func(context.Context, *mcp.CallToolRequest, In) (*mcp
 	}
 }
 
+// searchForRPC is search_passages for ServeJSON. The web pages send mode "hybrid" as their
+// default, so over RPC hybrid counts as not set: with no embedding model it falls back to keyword
+// search and says so in the notice. An explicit "vector" still fails. The MCP tool and the CLI
+// keep their own rule for an explicit hybrid.
+func (s *service) searchForRPC(ctx context.Context, req *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, SearchResult, error) {
+	if in.Mode == "hybrid" {
+		in.Mode = ""
+	}
+	return s.searchPassages(ctx, req, in)
+}
+
 // rpcMethods lists the methods ServeJSON answers, bound to this service.
 func (s *service) rpcMethods() map[string]rpcMethod {
 	return map[string]rpcMethod{
 		"ping": func(context.Context, json.RawMessage) (any, error) {
 			return map[string]string{"version": s.cfg.Version}, nil
 		},
-		"search_passages":  typed(s.searchPassages),
+		"search_passages":  typed(s.searchForRPC),
 		"report_meetings":  typed(s.reportMeetings),
 		"list_governments": typed(s.listGovernments),
 	}
