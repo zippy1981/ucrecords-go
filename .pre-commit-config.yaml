@@ -1,5 +1,5 @@
 # Pre-commit hooks. Install once per clone with `make hooks`.
-# Markdown is formatted with the same markdownlint version CI runs (.github/workflows/markdown-lint.yml).
+# Markdown is formatted with the same markdownlint version CI runs (the markdown job in .github/workflows/ci.yml).
 repos:
   - repo: local
     hooks:

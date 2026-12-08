@@ -7,8 +7,8 @@ description: Run and fix the Markdown check the way CI does, on the whole reposi
 
 This repo lints every Markdown file with
 [markdownlint-cli](https://github.com/igorshubovych/markdownlint-cli), pinned to 0.49.1. CI runs it in
-`.github/workflows/markdown-lint.yml` on pushes to `main` and on every pull request that touches
-`**/*.md`, `.markdownlint.json` or the workflow itself.
+the `markdown` job of `.github/workflows/ci.yml`, on every pull request that changes a Markdown file,
+`.markdownlint.json` or the workflow. The job is part of the required `ci` check.
 
 ## Configuration
 
