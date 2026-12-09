@@ -1,0 +1,75 @@
+{
+  "methods": [
+    {
+      "name": "list_governments",
+      "params": [
+        {
+          "name": "working_only",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "name": "ping",
+      "params": []
+    },
+    {
+      "name": "report_meetings",
+      "params": [
+        {
+          "name": "government",
+          "optional": true
+        },
+        {
+          "name": "since",
+          "optional": true
+        },
+        {
+          "name": "until",
+          "optional": true
+        },
+        {
+          "name": "missing_posted",
+          "optional": true
+        },
+        {
+          "name": "summary",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "name": "search_passages",
+      "params": [
+        {
+          "name": "question",
+          "optional": false
+        },
+        {
+          "name": "mode",
+          "optional": true
+        },
+        {
+          "name": "government",
+          "optional": true
+        },
+        {
+          "name": "kinds",
+          "optional": true
+        },
+        {
+          "name": "since",
+          "optional": true
+        },
+        {
+          "name": "until",
+          "optional": true
+        },
+        {
+          "name": "limit",
+          "optional": true
+        }
+      ]
+    }
+  ]
+}
