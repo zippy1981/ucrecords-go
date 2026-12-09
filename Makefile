@@ -24,9 +24,10 @@ lint:
 	@unformatted="$$(gofmt -l .)"; if [ -n "$$unformatted" ]; then echo "not gofmt'd:"; echo "$$unformatted"; exit 1; fi
 	go vet ./...
 
-# Markdown is checked by npx in CI; run it here too when Node is installed.
+# Runs the same checks as CI. Markdown is checked on git-tracked files only, which is what a
+# clean CI checkout contains, so untracked local files (worktrees, agent notes) cannot cause findings.
 check: lint test
-	npx -y markdownlint-cli@0.49.1 --dot '**/*.md'
+	npx -y markdownlint-cli@0.49.1 --dot $$(git ls-files '*.md')
 
 # Install the git pre-commit hook that formats Markdown (once per clone).
 hooks:
