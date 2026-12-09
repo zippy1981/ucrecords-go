@@ -35,7 +35,7 @@ const (
 )
 
 // dbDefaultHelp describes where the database is looked for by default, on each platform.
-const dbDefaultHelp = `$HOME/.ucrecords/data/ucrecords.sqlite (on Windows: %USERPROFILE%\.ucrecords\data\ucrecords.sqlite)`
+const dbDefaultHelp = `$UCR_DATA_DIR/ucrecords.sqlite, or $HOME/.ucrecords/data/ucrecords.sqlite (on Windows: %USERPROFILE%\.ucrecords\data\ucrecords.sqlite)`
 
 // defaultDBPath is the database file used when neither --db nor UCR_DB is set:
 // <home>/.ucrecords/data/ucrecords.sqlite. On Windows the home is %USERPROFILE%.
@@ -43,9 +43,16 @@ func defaultDBPath() string {
 	return filepath.Join(ucrecordsDataDir(), "ucrecords.sqlite")
 }
 
-// ucrecordsDataDir is <home>/.ucrecords/data. Without a home directory (a container with no HOME,
-// say) it is a relative folder of the same shape.
+// dataDirEnv names the folder that holds the database. It is used as given, so a host can keep
+// the database outside its web root whatever HOME is.
+const dataDirEnv = "UCR_DATA_DIR"
+
+// ucrecordsDataDir is UCR_DATA_DIR when it is set, else <home>/.ucrecords/data. Without a home
+// directory (a container with no HOME, say) it is a relative folder of the same shape.
 func ucrecordsDataDir() string {
+	if dir := os.Getenv(dataDirEnv); dir != "" {
+		return dir
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return filepath.Join(dataDirName, "data")
