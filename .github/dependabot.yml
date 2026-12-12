@@ -1,0 +1,18 @@
+# Dependabot opens update pull requests for the actions pinned by SHA in .github/workflows and for
+# the Go modules. A new release waits 7 days (cooldown) before a pull request is opened for it, so
+# a release that is withdrawn quickly is not picked up.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: gomod
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
