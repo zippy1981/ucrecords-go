@@ -54,6 +54,11 @@ jobs:
             ext: ""
             archive: tar
     runs-on: ${{ matrix.os }}
+    env:
+      # Versions of the scanners. They are built from source by `go install`, so the Go module
+      # checksum database verifies them.
+      SYFT_VERSION: 1.57.2
+      GRYPE_VERSION: 0.122.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -86,6 +91,22 @@ jobs:
           echo "$out" | grep -q "no database" || { echo "missing-database message not shown"; exit 1; }
           [ ! -e "${RUNNER_TEMP}/absent.sqlite" ] || { echo "the database file was created"; exit 1; }
           echo "smoke test passed: $exe_abs"
+      - name: Install Syft and Grype
+        shell: bash
+        run: |
+          export GOBIN="$RUNNER_TEMP/bin"
+          go install "github.com/anchore/syft/cmd/syft@v${SYFT_VERSION}"
+          go install "github.com/anchore/grype/cmd/grype@v${GRYPE_VERSION}"
+      - name: SBOM and vulnerability gate
+        shell: bash
+        run: |
+          tag="$GITHUB_REF_NAME"
+          sbom="ucr-${tag}-${{ matrix.name }}.cdx.json"
+          "$RUNNER_TEMP/bin/syft${{ matrix.ext }}" scan "dist/ucr${{ matrix.ext }}" -o "cyclonedx-json=${sbom}"
+          # A fixable High or Critical in the published binary's modules fails the release. Findings
+          # without a fix are not gated: nothing can be done about them yet.
+          "$RUNNER_TEMP/bin/grype${{ matrix.ext }}" "sbom:${sbom}" --only-fixed --fail-on high
+
       - name: Pack the Claude Desktop extension (.mcpb)
         shell: bash
         run: |
