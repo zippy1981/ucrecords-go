@@ -70,6 +70,11 @@ jobs:
           cache: false
       - name: Build binary
         shell: bash
+        env:
+          # No cgo: the SQLite driver (modernc.org/sqlite) is pure Go. A cgo build reserves about
+          # 1.7 GB of address space (glibc malloc arenas), more than Bluehost's 1 GiB CGI limit,
+          # so searches failed with pthread_create or out of memory (7) (#39). It is also static.
+          CGO_ENABLED: "0"
         run: |
           go build -trimpath -ldflags "-s -w -X github.com/zippy1981/ucrecords-go/internal/cli.Version=${GITHUB_REF_NAME}" \
             -o "dist/ucr${{ matrix.ext }}" ./cmd/ucr
@@ -90,6 +95,11 @@ jobs:
           [ "$code" = 1 ] || { echo "expected exit 1, got $code"; exit 1; }
           echo "$out" | grep -q "no database" || { echo "missing-database message not shown"; exit 1; }
           [ ! -e "${RUNNER_TEMP}/absent.sqlite" ] || { echo "the database file was created"; exit 1; }
+          # The Linux binary must not need glibc (built without cgo, see Build binary).
+          if [ "$RUNNER_OS" = Linux ]; then
+            file "${exe_abs}"
+            file "${exe_abs}" | grep -q "statically linked" || { echo "not a static binary"; exit 1; }
+          fi
           echo "smoke test passed: $exe_abs"
       - name: Install Syft and Grype
         shell: bash
