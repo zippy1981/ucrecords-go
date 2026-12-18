@@ -2,12 +2,12 @@
 
 `ucr` is a read-only Go command line over the published ucrecords database: public records of Union County, NJ and its municipalities. The database is built by the Python pipeline in the `union-county-records` repository. This repository never builds, migrates or writes it.
 
-The Python implementation is the reference. Output must match it (see the `parity-check` skill).
+This tool is the only search over the database: `search`, `ask`, `rpc` and `mcp` here are what the website and every client use. union-county-records builds the database and has no search of its own. Its meeting report still has a Python counterpart that must match (see the `parity-check` skill).
 
 ## Non-negotiables
 
 - **Read-only.** Every command opens the database through `store.Open`, which refuses writes and never creates a file. A missing database is an error that says how to build it. A new command that writes to the database or to a data folder needs the owner's decision first.
-- **Parity with Python.** The same query over the same database gives the same passages, scores, offsets and report rows. A difference is a bug in the port unless the owner says otherwise.
+- **Search is defined here.** Passages, scores and offsets are this tool's, tested in `internal/search` and `internal/cli`; a change to them is a change to what users see, not a port fix. **Report parity with Python:** the same database gives the same `report meetings` rows and summary as `ucrecords report meetings`. A report difference is a bug here unless the owner says otherwise.
 - **Provenance on every passage.** Each hit carries the government, body, meeting date, source URL, page range, source sha256 and character offsets. Output formats never drop these fields.
 - **Privacy.** The published database holds address-scrubbed derived text. Do not add output that links private residents across documents, and do not add a path that reads raw files. Never commit a contact address, a home address or anything under `data/`.
 - **Case and accents.** Matching of names, ids, kinds, modes and formats that a user types ignores case and accents, and resolves to the stored value before filtering. Stored text (passages, titles, citations) keeps its casing and accents. Use `store.Fold` and `store.ResolveGovernment`; do not add a matcher of your own. See `docs/case-and-accents.md`.

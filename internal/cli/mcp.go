@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/zippy1981/ucrecords-go/internal/mcpserver"
+	"github.com/zippy1981/ucrecords-go/internal/search"
 )
 
 // runMCP serves the database to an MCP client over stdio (ucr mcp). Stdin and stdout carry the
@@ -29,15 +30,16 @@ func runMCP(args []string, stderr io.Writer) int {
 	}
 
 	server := mcpserver.New(mcpserver.Config{
-		Version:    Version,
-		DBPath:     *dbPath,
-		OllamaURL:  *ollamaURL,
-		Model:      *model,
-		ModelGiven: flagSet(flags, "model") || os.Getenv("UCR_MODEL") != "",
-		SmallModel: *smallModel,
-		Admin:      *admin,
-		FetchURL:   fetchURL(*noFetch),
-		UserAgent:  userAgent(),
+		Version:       Version,
+		DBPath:        *dbPath,
+		OllamaURL:     *ollamaURL,
+		Model:         *model,
+		ModelGiven:    flagSet(flags, "model") || os.Getenv("UCR_MODEL") != "",
+		SmallModel:    *smallModel,
+		Admin:         *admin,
+		FetchURL:      fetchURL(*noFetch),
+		UserAgent:     userAgent(),
+		WholeDocument: search.WholeDocumentFromEnv(os.Getenv),
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

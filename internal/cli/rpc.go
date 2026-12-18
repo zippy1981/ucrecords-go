@@ -8,6 +8,7 @@ import (
 	"syscall"
 
 	"github.com/zippy1981/ucrecords-go/internal/mcpserver"
+	"github.com/zippy1981/ucrecords-go/internal/search"
 )
 
 // runRPC answers JSON-RPC requests, one per line, on stdin and stdout (ucr rpc). It is the
@@ -26,12 +27,13 @@ func runRPC(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	cfg := mcpserver.Config{
-		Version:    Version,
-		DBPath:     *dbPath,
-		OllamaURL:  *ollamaURL,
-		Model:      *model,
-		ModelGiven: flagSet(flags, "model") || os.Getenv("UCR_MODEL") != "",
-		SmallModel: *smallModel,
+		Version:       Version,
+		DBPath:        *dbPath,
+		OllamaURL:     *ollamaURL,
+		Model:         *model,
+		ModelGiven:    flagSet(flags, "model") || os.Getenv("UCR_MODEL") != "",
+		SmallModel:    *smallModel,
+		WholeDocument: search.WholeDocumentFromEnv(os.Getenv),
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

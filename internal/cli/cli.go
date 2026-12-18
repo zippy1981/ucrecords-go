@@ -210,6 +210,8 @@ type passageOptions struct {
 	until      string
 	limit      int
 	textChars  int
+	// wholeDocument: keyword search over whole pages (UCR_SEARCH_WHOLE_DOCUMENT, default on).
+	wholeDocument bool
 }
 
 // runPassages is the command behind both ask and search. The two take the same options and print
@@ -238,6 +240,8 @@ func runPassages(name string, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.format, "format", search.FormatList, "list, table, json or csv")
 	fs.IntVar(&o.textChars, "text-chars", search.DefaultTextChars,
 		"list and table: cut text at about N characters; 0 keeps all of it")
+	fs.BoolVar(&o.wholeDocument, "whole-document", search.WholeDocumentFromEnv(os.Getenv),
+		"keyword search over every page's full text, one passage per document; false searches chunks (env "+search.WholeDocumentEnv+", default true)")
 
 	positional, err := parseArgs(fs, args)
 	if err != nil {
@@ -317,7 +321,8 @@ func runPassages(name string, args []string, stdout, stderr io.Writer) int {
 			Since:       o.since,
 			Until:       o.until,
 		},
-		Limit: o.limit,
+		Limit:         o.limit,
+		WholeDocument: o.wholeDocument,
 	}
 	if o.mode != search.ModeKeyword {
 		client := ollama.New(o.ollamaURL, o.model)
