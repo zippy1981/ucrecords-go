@@ -297,3 +297,29 @@ func TestGovernmentFlagTakesAList(t *testing.T) {
 		t.Errorf("a trailing comma: exit %d, want 1", code)
 	}
 }
+
+func TestSearchIsOverWholeDocumentsByDefault(t *testing.T) {
+	db := storetest.New(t)
+	// The budget agenda has a page and no chunks: only whole-document search finds it.
+	code, out, errw := run(t, "search", "budget", "--db", db, "-m", "keyword", "-f", "json")
+	if code != 0 || !strings.Contains(out, "agenda-0202.pdf") {
+		t.Fatalf("default search: exit %d, stderr %q\n%s", code, errw, out)
+	}
+	code, out, _ = run(t, "search", "budget", "--db", db, "-m", "keyword", "-f", "json", "--whole-document=false")
+	if code != 0 || strings.Contains(out, "agenda-0202.pdf") {
+		t.Errorf("--whole-document=false still searched pages: exit %d\n%s", code, out)
+	}
+}
+
+func TestTheWholeDocumentSettingTurnsItOff(t *testing.T) {
+	db := storetest.New(t)
+	t.Setenv("UCR_SEARCH_WHOLE_DOCUMENT", "0")
+	code, out, _ := run(t, "ask", "budget", "--db", db, "-m", "keyword", "-f", "json")
+	if code != 0 || strings.Contains(out, "agenda-0202.pdf") {
+		t.Errorf("UCR_SEARCH_WHOLE_DOCUMENT=0 still searched pages: exit %d\n%s", code, out)
+	}
+	code, out, _ = run(t, "ask", "budget", "--db", db, "-m", "keyword", "-f", "json", "--whole-document")
+	if code != 0 || !strings.Contains(out, "agenda-0202.pdf") {
+		t.Errorf("--whole-document did not override the setting: exit %d\n%s", code, out)
+	}
+}

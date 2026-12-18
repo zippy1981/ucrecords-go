@@ -1,6 +1,7 @@
-// Package search ranks passages of the published database. It mirrors the Python module
-// ucrecords.search (union-county-records): keyword (BM25 over chunks), vector (cosine over the
-// stored embeddings) and hybrid (reciprocal rank fusion of the two).
+// Package search ranks passages of the published database: keyword (BM25 over whole pages, or
+// over chunks), vector (cosine over the stored embeddings) and hybrid (reciprocal rank fusion of
+// the two). It is the only search over the database; union-county-records builds the database
+// and does not rank it.
 //
 // Every hit carries its provenance: government, source URL, page range, source sha256 and
 // character offsets. Nothing here writes to the database.
@@ -25,7 +26,7 @@ const (
 )
 
 const (
-	rrfK       = 60 // reciprocal rank fusion constant, as in the Python module
+	rrfK       = 60 // reciprocal rank fusion constant
 	candidates = 50 // how many ranked candidates each mode contributes before fusion
 )
 
@@ -69,6 +70,28 @@ type Options struct {
 	Model    string    // embedding model whose vectors to compare with; required for vector and hybrid
 	Filters  Filters   // narrow the candidates before ranking
 	Limit    int       // passages to return
+	// WholeDocument makes keyword search rank pages (pages_fts: every page's full text) instead
+	// of the chunks of one chunk set. A document is found wherever its text matches, even with
+	// no chunks, and the passage is its best page. Vector and hybrid search still rank chunks,
+	// because the vectors belong to chunks. See WholeDocumentFromEnv.
+	WholeDocument bool
+}
+
+// WholeDocumentEnv is the setting that turns whole-document keyword search off ("0", "false",
+// "no" or "off"). Unset or any other value leaves it on.
+const WholeDocumentEnv = "UCR_SEARCH_WHOLE_DOCUMENT"
+
+// pageSeparator joins a document's pages into its text, as the pipeline does (PAGE_SEPARATOR in
+// union-county-records). Page offsets are offsets in that text, like chunk offsets.
+const pageSeparator = "\n\n"
+
+// WholeDocumentFromEnv reads WholeDocumentEnv with getenv. The default is on.
+func WholeDocumentFromEnv(getenv func(string) string) bool {
+	switch strings.ToLower(strings.TrimSpace(getenv(WholeDocumentEnv))) {
+	case "0", "false", "no", "off":
+		return false
+	}
+	return true
 }
 
 // wordPattern matches the runs of letters, digits and underscores that count as words.
@@ -76,7 +99,7 @@ type Options struct {
 var wordPattern = regexp.MustCompile(`[\p{L}\p{N}_]+`)
 
 // FTSQuery quotes each word so punctuation in user input cannot break FTS5 syntax. Words are
-// joined with OR, as the Python module does.
+// joined with OR.
 func FTSQuery(text string) string {
 	words := wordPattern.FindAllString(text, -1)
 	if len(words) == 0 {
@@ -89,7 +112,8 @@ func FTSQuery(text string) string {
 	return strings.Join(quoted, " OR ")
 }
 
-// Passages runs a passage search over the chunks of an opened database.
+// Passages runs a passage search over an opened database: over chunks, or over whole pages for
+// keyword search with Options.WholeDocument.
 func Passages(db *sql.DB, query string, opts Options) ([]Passage, error) {
 	mode := opts.Mode
 	if mode == "" {
@@ -100,6 +124,10 @@ func Passages(db *sql.DB, query string, opts Options) ([]Passage, error) {
 	}
 	if mode != ModeKeyword && (len(opts.QueryVec) == 0 || opts.Model == "") {
 		return nil, fmt.Errorf("%s search needs a query vector and a model", mode)
+	}
+
+	if mode == ModeKeyword && opts.WholeDocument {
+		return pagePassages(db, query, opts)
 	}
 
 	rankings := map[string][]int64{}
@@ -296,6 +324,80 @@ func loadPassage(db *sql.DB, chunkID int64) (*Passage, error) {
 		return nil, err
 	}
 	p.ChunkID = chunkID
+	return &p, nil
+}
+
+// pagePassages is keyword search over whole pages: BM25 over pages_fts, one passage per source
+// document (its best page), scored by rank as the chunk search is.
+func pagePassages(db *sql.DB, query string, opts Options) ([]Passage, error) {
+	where, params := opts.Filters.clause()
+	args := append([]any{FTSQuery(query)}, params...)
+	args = append(args, candidates)
+	rows, err := db.Query(
+		`SELECT p.id FROM pages_fts
+		 JOIN pages p ON p.id = pages_fts.rowid
+		 JOIN document_info d ON d.id = p.document_id
+		 WHERE pages_fts MATCH ? AND `+where+`
+		 ORDER BY bm25(pages_fts) LIMIT ?`,
+		args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("whole-document keyword search: %w", err)
+	}
+	ids, err := scanIDs(rows)
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	scores, matched, ordered := fuse(map[string][]int64{ModeKeyword: ids}, []string{ModeKeyword})
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+	var out []Passage
+	seenDocs := map[string]bool{}
+	for _, id := range ordered {
+		p, err := loadPagePassage(db, id)
+		if err != nil {
+			return nil, err
+		}
+		if p == nil || seenDocs[p.SHA256] {
+			continue
+		}
+		seenDocs[p.SHA256] = true
+		p.Score = scores[id]
+		p.MatchedBy = matched[id]
+		out = append(out, *p)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// loadPagePassage reads one page as a passage. Its offsets are the page's span in the document
+// text: the pages before it, each followed by the page separator.
+func loadPagePassage(db *sql.DB, pageID int64) (*Passage, error) {
+	var p Passage
+	var before int
+	err := db.QueryRow(
+		`SELECT d.government_id, d.body, d.kind, d.meeting_date, d.source_url, d.ext, d.sha256,
+		        p.page_no, p.page_text,
+		        (SELECT COALESCE(SUM(length(q.page_text)), 0) + COUNT(*) * ?
+		           FROM pages q WHERE q.document_id = p.document_id AND q.page_no < p.page_no)
+		 FROM pages p JOIN document_info d ON d.id = p.document_id
+		 WHERE p.id = ?`, len(pageSeparator), pageID,
+	).Scan(&p.Government, &p.Body, &p.Kind, &p.MeetingDate, &p.SourceURL, &p.Ext,
+		&p.SHA256, &p.PageStart, &p.Text, &before)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("page %d: %w", pageID, err)
+	}
+	p.PageEnd = p.PageStart
+	p.CharStart = before
+	p.CharEnd = before + len([]rune(p.Text))
 	return &p, nil
 }
 

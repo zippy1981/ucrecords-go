@@ -91,8 +91,11 @@ Each `ask` result shows the government, body, date, page range, a score, the sou
 | Database | `--db` | `UCR_DB` | `$HOME/.ucrecords/data/ucrecords.sqlite` (Windows: `%USERPROFILE%\.ucrecords\data\ucrecords.sqlite`) |
 | Ollama server | `--ollama-url` | `UCR_OLLAMA_URL` | `http://127.0.0.1:11434` |
 | Embedding model | `--model` | `UCR_MODEL` | `nomic-embed-text:v1.5` |
+| Whole-document keyword search | `--whole-document` (`search`, `ask`) | `UCR_SEARCH_WHOLE_DOCUMENT` | on; `0`, `false`, `no` or `off` turns it off |
 
 The defaults match the pinned values in the Python project's `config.toml`. If that file changes, pass the new values.
+
+With whole-document search on (the default), keyword search ranks every page's full text, so a document is found wherever its words are, even when it has no chunks. The passage is the document's best page, cited with its page and its character span in the document text. With it off, keyword search ranks the chunks of one chunk set, as before. Vector and hybrid search always rank chunks, because the vectors belong to chunks. `ucr rpc` and `ucr mcp` read the same environment setting, so a website sets it once for every search.
 
 ## ucr rpc
 
@@ -177,22 +180,20 @@ The `ucr` command must be on the `PATH` the client sees, or give its full path. 
 
 The server fetches the published database by itself when the file is missing or in an older schema, so a fresh install needs no terminal step. The download runs in the background, starting when the server does: a tool call made before it finishes returns at once with a message that it is downloading, and the database is used once it is in place. Downloads are about 1.3 GB, so the first one can take a while; `ucr update` in a terminal shows its progress. `ucr mcp --no-fetch` turns that off, and `update_database` is then an error too; a missing database then gets an error that says to run `ucr update`. The download is written to the database path only, beside a `.bak` of the old file, and it is refused unless its checksum matches the `.sha256` file beside it (when there is one) and it is in the schema this tool reads. `add_document`, which adds a PDF to the index, is part of the Python tool and is not in this one.
 
-## Relation to the Python tool
+## Relation to the Python pipeline
 
-The Python tool is the reference. On a real database build, the keyword and hybrid `ask` results and the report summary matched the Python output exactly, including scores, offsets and text. The filtered keyword results (government, kind, dates) also matched the Python tool's filters. The other commands are covered by tests but have not been compared that way yet.
+The Python project ([union-county-records](https://github.com/zippy1981/union-county-records)) collects the records and builds the database. It has no search of its own: search, ask, the RPC method the website calls, and the MCP tools are all here. Before it removed its search, the keyword and hybrid `ask` results on a real build matched this tool's exactly, including scores, offsets and text.
 
 | Python (`ucrecords`) | Go (`ucr`) | Notes |
 | --- | --- | --- |
-| `search` | `search` | The same as `ask`, with the same options and output. |
-| `ask -m keyword` | `ask -m keyword` | Same ranking and output. Filters (`-g`, `-k`, `--since`, `--until`) apply before ranking. |
-| `ask -m vector` / `hybrid` | `ask -m vector` / `hybrid` | The Go port scans the stored embeddings. The Python tool used its sqlite-vec index in the comparison above, and the rankings matched. With no `-m`, the Go port falls back to keyword search when the model is not installed. |
-| `report meetings` | `report meetings` | Same rows and summary. |
-| `mcp` | `mcp` | The read-only tools and `--admin` reads. The Python `add_document` tool, which writes, is not ported. |
+| (none) | `search`, `ask` | Only here. Keyword search is over whole pages by default (`--whole-document`). |
+| (none) | `rpc`, `mcp` | Only here. The website's CGI pages and `ucrecords eval` call `ucr rpc`. |
+| `report meetings` | `report meetings` | Same rows and summary (see the `parity-check` skill). |
 | `governments` | `governments` | Lists the governments in the database. The Python tool also reports which towns have a collection adapter; that is not ported. |
 
 Only in this tool: `update` (download the published database, with checksum checks).
 
-Not ported, because they write or run the pipeline: `collect`, `extract`, `ocr-pdf`, `embed` (including `--status`), `serve`, `eval`, `sources`, `doctor`, `verify-embeddings`, and the `add_document` tool of `mcp`. Use the Python tool for these.
+Not ported, because they write or run the pipeline: `collect`, `extract`, `ocr-pdf`, `embed` (including `--status`), `serve`, `eval`, `sources`, `doctor` and `verify-embeddings`. Use the Python tool for these.
 
 ## Development
 

@@ -42,6 +42,8 @@ type Config struct {
 	// an older schema, and update_database fetches it again. Empty turns fetching off.
 	FetchURL  string
 	UserAgent string
+	// WholeDocument makes keyword search rank whole pages (search.Options.WholeDocument).
+	WholeDocument bool
 }
 
 // modelCacheTTL is how long a check for the embedding model is trusted. A server that runs for
@@ -436,7 +438,10 @@ func (s *service) searchPassages(ctx context.Context, _ *mcp.CallToolRequest, in
 		}
 	}
 
-	opts := search.Options{Mode: mode, Model: model, Filters: filters, Limit: limit}
+	opts := search.Options{
+		Mode: mode, Model: model, Filters: filters, Limit: limit,
+		WholeDocument: s.cfg.WholeDocument,
+	}
 	if mode != search.ModeKeyword {
 		vec, err := ollama.New(s.cfg.OllamaURL, model).EmbedQuery(ctx, in.Question)
 		if err != nil {
