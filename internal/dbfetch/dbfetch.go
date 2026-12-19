@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zippy1981/ucrecords-go/internal/store"
@@ -43,6 +44,14 @@ type Result struct {
 // target.bak until the new one is in place. A cancelled ctx stops the download. log receives progress and warnings; callers that speak
 // a protocol on stdout (the MCP server) must pass stderr. A failure leaves target as it was.
 func Install(ctx context.Context, url, target, userAgent string, log io.Writer) (Result, error) {
+	return InstallWithLock(ctx, url, target, userAgent, log, nil)
+}
+
+// InstallWithLock is Install, holding swap while the new file replaces the current one. A process
+// whose readers open target while a download may finish (the MCP server) passes the lock they share:
+// Windows cannot rename a file that another handle has open, so the swap waits until no reader has
+// it. The download and its checks run without the lock, so readers wait only for the swap.
+func InstallWithLock(ctx context.Context, url, target, userAgent string, log io.Writer, swap sync.Locker) (Result, error) {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return Result{}, err
 	}
@@ -84,7 +93,14 @@ func Install(ctx context.Context, url, target, userAgent string, log io.Writer) 
 		return Result{}, fmt.Errorf("the download is not usable: %w; %s was not updated", err, target)
 	}
 
-	if err := replaceFile(tmp, target); err != nil {
+	if swap != nil {
+		swap.Lock()
+	}
+	err = replaceFile(tmp, target)
+	if swap != nil {
+		swap.Unlock()
+	}
+	if err != nil {
 		return Result{}, err
 	}
 	moved = true

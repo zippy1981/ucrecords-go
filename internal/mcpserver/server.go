@@ -61,6 +61,10 @@ type service struct {
 	// fetch tracks the background download of the published database.
 	fetch fetchState
 
+	// dbLock keeps a download from swapping the database file while a call has it open. Calls hold
+	// the read side from open until release; the download holds the write side for the swap only.
+	dbLock sync.RWMutex
+
 	mu     sync.Mutex
 	probes map[string]probe // by model name
 }
@@ -82,8 +86,8 @@ func New(cfg Config) *mcp.Server {
 	if cfg.FetchURL != "" {
 		// Start the download now, when the database is missing or in an older schema, so the first
 		// tool call does not wait for it.
-		if db, err := svc.openOnce(); err == nil {
-			db.Close()
+		if _, release, err := svc.openOnce(); err == nil {
+			release()
 		} else if needsFetch(err) {
 			svc.startFetch(false)
 		}
@@ -175,7 +179,7 @@ func (s *service) startFetch(force bool) bool {
 	st.progress = "starting"
 	go func() {
 		log := io.MultiWriter(os.Stderr, progressLine{st})
-		res, err := dbfetch.Install(context.Background(), s.cfg.FetchURL, s.cfg.DBPath, s.cfg.UserAgent, log)
+		res, err := dbfetch.InstallWithLock(context.Background(), s.cfg.FetchURL, s.cfg.DBPath, s.cfg.UserAgent, log, &s.dbLock)
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		st.running = false
@@ -191,11 +195,15 @@ func (s *service) startFetch(force bool) bool {
 }
 
 // open opens the database for one call. When it is missing or in an older schema and fetching is
-// on, it starts the download in the background and says so, instead of making the call wait.
-func (s *service) open() (*sql.DB, error) {
-	db, err := s.openOnce()
-	if err == nil || s.cfg.FetchURL == "" || !needsFetch(err) {
-		return s.explain(err, db)
+// on, it starts the download in the background and says so, instead of making the call wait. The
+// caller calls release when it is done with the database, in place of db.Close.
+func (s *service) open() (db *sql.DB, release func(), err error) {
+	db, release, err = s.openOnce()
+	if err == nil {
+		return db, release, nil
+	}
+	if s.cfg.FetchURL == "" || !needsFetch(err) {
+		return nil, nil, s.explain(err)
 	}
 	s.startFetch(false)
 	st := &s.fetch
@@ -204,27 +212,42 @@ func (s *service) open() (*sql.DB, error) {
 	st.mu.Unlock()
 	switch {
 	case running:
-		return nil, fmt.Errorf("the published database is downloading (%s). Try the call again in a few minutes; "+
+		return nil, nil, fmt.Errorf("the published database is downloading (%s). Try the call again in a few minutes; "+
 			"the download continues in the background", progress)
 	case fetchErr != nil:
-		return nil, fmt.Errorf("%w. Run `ucr update` in a terminal to try the download again", fetchErr)
+		return nil, nil, fmt.Errorf("%w. Run `ucr update` in a terminal to try the download again", fetchErr)
 	}
 	// The download finished while this call was starting.
-	db, err = s.openOnce()
-	return s.explain(err, db)
+	db, release, err = s.openOnce()
+	if err != nil {
+		return nil, nil, s.explain(err)
+	}
+	return db, release, nil
 }
 
-// openOnce opens the database as it is on disk.
-func (s *service) openOnce() (*sql.DB, error) {
+// openOnce opens the database as it is on disk. It holds the read side of dbLock until release is
+// called, so a download does not swap the file while this handle has it open: Windows refuses to
+// rename an open file.
+func (s *service) openOnce() (*sql.DB, func(), error) {
+	s.dbLock.RLock()
 	db, err := store.Open(s.cfg.DBPath)
 	if err != nil {
-		return nil, err
+		s.dbLock.RUnlock()
+		return nil, nil, err
 	}
 	if err := store.RequireCurrentSchema(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("%w: %w", errOldSchema, err)
+		s.dbLock.RUnlock()
+		return nil, nil, fmt.Errorf("%w: %w", errOldSchema, err)
 	}
-	return db, nil
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			db.Close()
+			s.dbLock.RUnlock()
+		})
+	}
+	return db, release, nil
 }
 
 // needsFetch reports whether the error is one a download can fix.
@@ -232,19 +255,16 @@ func needsFetch(err error) bool {
 	return errors.Is(err, store.ErrNoDatabase) || errors.Is(err, errOldSchema)
 }
 
-// explain returns db, or the error with the way to fix it when fetching is off.
-func (s *service) explain(err error, db *sql.DB) (*sql.DB, error) {
-	if err == nil {
-		return db, nil
-	}
+// explain returns the error with the way to fix it when fetching is off.
+func (s *service) explain(err error) error {
 	if s.cfg.FetchURL == "" {
 		if errors.Is(err, store.ErrNoDatabase) {
-			return nil, fmt.Errorf("%w. Run `ucr update` in a terminal to download the published database, "+
+			return fmt.Errorf("%w. Run `ucr update` in a terminal to download the published database, "+
 				"or start the server with --db pointing at a database file", err)
 		}
-		return nil, fmt.Errorf("%w. Run `ucr update` in a terminal to replace it", err)
+		return fmt.Errorf("%w. Run `ucr update` in a terminal to replace it", err)
 	}
-	return nil, err
+	return err
 }
 
 // UpdateInput is the input of update_database.
@@ -411,11 +431,11 @@ func (s *service) searchPassages(ctx context.Context, _ *mcp.CallToolRequest, in
 	}
 	limit = max(1, min(limit, 25))
 
-	db, err := s.open()
+	db, release, err := s.open()
 	if err != nil {
 		return nil, res, err
 	}
-	defer db.Close()
+	defer release()
 
 	model := s.cfg.Model
 	if mode != search.ModeKeyword {
@@ -516,11 +536,11 @@ func (s *service) reportMeetings(_ context.Context, _ *mcp.CallToolRequest, in R
 	if in.Until != nil {
 		f.Until = *in.Until
 	}
-	db, err := s.open()
+	db, release, err := s.open()
 	if err != nil {
 		return nil, res, err
 	}
-	defer db.Close()
+	defer release()
 	if f.Governments, err = store.ResolveGovernments(db, governmentInput); err != nil {
 		return nil, res, err
 	}
@@ -560,11 +580,11 @@ type GovernmentList struct {
 }
 
 func (s *service) listGovernments(_ context.Context, _ *mcp.CallToolRequest, in GovernmentsInput) (*mcp.CallToolResult, GovernmentList, error) {
-	db, err := s.open()
+	db, release, err := s.open()
 	if err != nil {
 		return nil, GovernmentList{}, err
 	}
-	defer db.Close()
+	defer release()
 	all, err := store.Governments(db, in.WorkingOnly)
 	if err != nil {
 		return nil, GovernmentList{}, err
@@ -597,11 +617,11 @@ type MinutesList struct {
 }
 
 func (s *service) minutesStatus(_ context.Context, _ *mcp.CallToolRequest, in statusInput) (*mcp.CallToolResult, MinutesList, error) {
-	db, err := s.open()
+	db, release, err := s.open()
 	if err != nil {
 		return nil, MinutesList{}, err
 	}
-	defer db.Close()
+	defer release()
 
 	sqlText := `
 		SELECT d.government_id, d.meeting_date, d.posted_at, d.sha256, d.source_url, d.title
@@ -673,11 +693,11 @@ type documentInput struct {
 }
 
 func (s *service) getDocument(_ context.Context, _ *mcp.CallToolRequest, in documentInput) (*mcp.CallToolResult, map[string]any, error) {
-	db, err := s.open()
+	db, release, err := s.open()
 	if err != nil {
 		return nil, nil, err
 	}
-	defer db.Close()
+	defer release()
 
 	rows, err := db.Query(`SELECT * FROM document_info WHERE sha256 = ?`, in.SHA256)
 	if err != nil {
