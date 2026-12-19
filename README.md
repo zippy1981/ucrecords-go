@@ -8,7 +8,7 @@ The database is built by a currently private github project written in python. T
 
 ## Install
 
-Needs Go 1.26 or newer for the `go install` route. The release assets (Linux x86_64 and arm64, Windows x86_64, macOS arm64) are on the [releases page](https://github.com/zippy1981/ucrecords-go/releases), and a winget package is described in [packaging/winget](packaging/winget/README.md).
+Needs Go 1.26.12 or newer for the `go install` route (an older Go 1.26 downloads 1.26.12 itself, unless `GOTOOLCHAIN=local`). The release assets (Linux x86_64 and arm64, Windows x86_64, macOS arm64) are on the [releases page](https://github.com/zippy1981/ucrecords-go/releases), and a winget package is described in [packaging/winget](packaging/winget/README.md).
 
 Install the `ucr` command with `go install`:
 
@@ -197,7 +197,7 @@ Not ported, because they write or run the pipeline: `collect`, `extract`, `ocr-p
 
 ## Development
 
-Go 1.26 or later.
+Go 1.26.12 or later.
 
 ```sh
 make build    # bin/ucr
