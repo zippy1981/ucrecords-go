@@ -29,17 +29,19 @@ var tableColumns = []string{
 	"meeting_type", "title",
 }
 
-// Row is one document in the report.
+// Row is one document in the report. A field the database holds as NULL is nil, and is null in
+// JSON, never "": a document with no known meeting date has "meeting_date": null. In the CSV it is
+// an empty cell, and in the table and Markdown views a "-".
 type Row struct {
-	GovernmentID           string `json:"government_id"`
-	Kind                   string `json:"kind"`
-	MeetingDate            string `json:"meeting_date"`
-	PostedAt               string `json:"posted_at"`
-	PostedMinusMeetingDays *int64 `json:"posted_minus_meeting_days"`
-	MeetingType            string `json:"meeting_type"`
-	Title                  string `json:"title"`
-	MeetingID              string `json:"meeting_id"`
-	SourceURL              string `json:"source_url"`
+	GovernmentID           string  `json:"government_id"`
+	Kind                   string  `json:"kind"`
+	MeetingDate            *string `json:"meeting_date"`
+	PostedAt               *string `json:"posted_at"`
+	PostedMinusMeetingDays *int64  `json:"posted_minus_meeting_days"`
+	MeetingType            *string `json:"meeting_type"`
+	Title                  *string `json:"title"`
+	MeetingID              *string `json:"meeting_id"`
+	SourceURL              string  `json:"source_url"`
 }
 
 // Filter narrows the rows. Dates are YYYY-MM-DD and compare with the meeting date.
@@ -106,20 +108,19 @@ func Meetings(db *sql.DB, f Filter) ([]Row, error) {
 	out := []Row{}
 	for rows.Next() {
 		var (
-			r                                                      Row
-			meeting, posted, meetingType, title, meetingID, source sql.NullString
-			lead                                                   sql.NullInt64
+			r                                              Row
+			meeting, posted, meetingType, title, meetingID sql.NullString
+			lead                                           sql.NullInt64
 		)
 		if err := rows.Scan(&r.GovernmentID, &r.Kind, &meeting, &posted, &meetingType, &title,
-			&meetingID, &source, &lead); err != nil {
+			&meetingID, &r.SourceURL, &lead); err != nil {
 			return nil, err
 		}
-		r.MeetingDate = meeting.String
-		r.PostedAt = posted.String
-		r.MeetingType = meetingType.String
-		r.Title = title.String
-		r.MeetingID = meetingID.String
-		r.SourceURL = source.String
+		r.MeetingDate = nullable(meeting)
+		r.PostedAt = nullable(posted)
+		r.MeetingType = nullable(meetingType)
+		r.Title = nullable(title)
+		r.MeetingID = nullable(meetingID)
 		if lead.Valid {
 			v := lead.Int64
 			r.PostedMinusMeetingDays = &v
@@ -127,6 +128,24 @@ func Meetings(db *sql.DB, f Filter) ([]Row, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// nullable is nil for SQL NULL, and a pointer to the value otherwise. An empty string stored in the
+// database stays "": only NULL becomes nil.
+func nullable(s sql.NullString) *string {
+	if !s.Valid {
+		return nil
+	}
+	v := s.String
+	return &v
+}
+
+// text is the value, or "" for nil, for the text views.
+func text(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func validDate(s string) error {
@@ -189,20 +208,20 @@ func cellText(r Row, column string) string {
 	case "kind":
 		return r.Kind
 	case "meeting_date":
-		return r.MeetingDate
+		return text(r.MeetingDate)
 	case "posted_at":
-		return r.PostedAt
+		return text(r.PostedAt)
 	case "posted_minus_meeting_days":
 		if r.PostedMinusMeetingDays != nil {
 			return fmt.Sprint(*r.PostedMinusMeetingDays)
 		}
 		return ""
 	case "meeting_type":
-		return r.MeetingType
+		return text(r.MeetingType)
 	case "title":
-		return r.Title
+		return text(r.Title)
 	case "meeting_id":
-		return r.MeetingID
+		return text(r.MeetingID)
 	case "source_url":
 		return r.SourceURL
 	}
