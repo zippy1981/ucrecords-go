@@ -110,7 +110,7 @@ func TestAFilteredRankingHoldsOnlyTheRunsOwnChunks(t *testing.T) {
 	}
 	// Each run's ranking holds only the chunks of its own set: its blocks hold no others.
 	for model, want := range map[string][]int64{storetest.Model: {3}, storetest.SmallModel: {4}} {
-		ids, err := vectorRanking(db, []float64{1, 0, 0}, model, f)
+		ids, err := vectorRanking(db, []float64{1, 0, 0}, model, f, candidates)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -139,7 +139,7 @@ func TestVectorSearchWithAFilterRanksOnlyThatGovernment(t *testing.T) {
 
 func TestAModelWithNoRunHasNoVectorRanking(t *testing.T) {
 	db := open(t)
-	ids, err := vectorRanking(db, []float64{1, 0, 0}, "not-a-model", Filters{})
+	ids, err := vectorRanking(db, []float64{1, 0, 0}, "not-a-model", Filters{}, candidates)
 	if err != nil || ids != nil {
 		t.Errorf("ranking = %v, %v; want nil, nil", ids, err)
 	}
@@ -150,7 +150,7 @@ func TestADamagedBlockIsAnError(t *testing.T) {
 	if _, err := db.Exec(`UPDATE chunk_vector_blocks SET embeddings = x'01' WHERE embedding_run_id = 1`); err != nil {
 		t.Fatal(err)
 	}
-	_, err := vectorRanking(db, []float64{1, 0, 0}, storetest.Model, Filters{})
+	_, err := vectorRanking(db, []float64{1, 0, 0}, storetest.Model, Filters{}, candidates)
 	if err == nil || !strings.Contains(err.Error(), "run 1 block 0: 24 bytes of ids and 1 bytes of values for 3 vectors of 3 dimensions") {
 		t.Errorf("err = %v, want the damaged block named", err)
 	}
@@ -161,7 +161,7 @@ func TestABlockWithANegativeCountIsAnError(t *testing.T) {
 	if _, err := db.Exec(`UPDATE chunk_vector_blocks SET vectors = -1`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := vectorRanking(db, []float64{1, 0, 0}, storetest.Model, Filters{}); err == nil {
+	if _, err := vectorRanking(db, []float64{1, 0, 0}, storetest.Model, Filters{}, candidates); err == nil {
 		t.Error("a block with -1 vectors was read")
 	}
 }
@@ -171,7 +171,7 @@ func TestVectorRankingErrorsWhenTheTableIsMissing(t *testing.T) {
 	if _, err := db.Exec(`DROP TABLE chunk_vector_blocks`); err != nil {
 		t.Fatal(err)
 	}
-	_, err := vectorRanking(db, []float64{1, 0, 0}, storetest.Model, Filters{})
+	_, err := vectorRanking(db, []float64{1, 0, 0}, storetest.Model, Filters{}, candidates)
 	if err == nil || !strings.Contains(err.Error(), "vector search") {
 		t.Errorf("err = %v, want a vector search error", err)
 	}
@@ -191,7 +191,7 @@ func TestAllowedChunksReportsADatabaseError(t *testing.T) {
 	if _, err := allowedChunks(db, Filters{Kinds: []string{"minutes"}}); err == nil {
 		t.Error("allowedChunks on a closed database returned no error")
 	}
-	if _, err := vectorRanking(db, []float64{1, 0, 0}, storetest.Model, Filters{Kinds: []string{"minutes"}}); err == nil {
+	if _, err := vectorRanking(db, []float64{1, 0, 0}, storetest.Model, Filters{Kinds: []string{"minutes"}}, candidates); err == nil {
 		t.Error("vectorRanking on a closed database returned no error")
 	}
 }
