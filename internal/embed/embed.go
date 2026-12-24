@@ -41,9 +41,14 @@ func (c Config) helperProblem(model string) string {
 	case model != HelperModel:
 		return "the ucr-embed helper does not have " + model
 	case !isFile(c.ModelFile):
-		return "the ucr-embed helper's model file is missing: " + c.ModelFile
+		return "the ucr-embed helper's model file is missing: " + c.ModelFile + " (`ucr model` downloads it)"
 	}
 	return ""
+}
+
+// ModelMissing reports whether the helper needs only its model file to embed for this model.
+func (c Config) ModelMissing(model string) bool {
+	return !c.OllamaGiven && model == HelperModel && c.Helper != "" && isFile(c.Helper) && !isFile(c.ModelFile)
 }
 
 // ModelReason says why no backend can embed for this model, or returns "" when one can. It asks the
@@ -57,7 +62,7 @@ func (c Config) ModelReason(ctx context.Context, model string) string {
 		return ""
 	}
 	// An installed helper that is missing only its model is worth saying: it is one step from working.
-	if !c.OllamaGiven && model == HelperModel && c.Helper != "" && isFile(c.Helper) {
+	if c.ModelMissing(model) {
 		return c.helperProblem(model) + "; " + reason
 	}
 	return reason

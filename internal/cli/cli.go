@@ -84,6 +84,9 @@ Usage:
   ucr update [--db PATH] [--url URL]
              download the published database over the current one. A checksum file
              next to it (ucrecords.sqlite.sha256) must match, or a warning says it is missing.
+  ucr model
+             download the ucr-embed helper's model file (262 MB), for vector and hybrid
+             search without Ollama. ucr mcp does this by itself when a search needs it.
   ucr version
 
 Environment (flags override these):
@@ -121,6 +124,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		code = runGovernments(args[1:], stdout, stderr)
 	case "update":
 		code = runUpdate(args[1:], stdout, stderr)
+	case "model":
+		code = runModel(args[1:], stdout, stderr)
 	case "mcp":
 		code = runMCP(args[1:], stderr)
 	case "rpc":
