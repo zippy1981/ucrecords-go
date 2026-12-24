@@ -6,7 +6,11 @@ name: ci
 #   lint, test, build  run when Go code, the module files, the Makefile or this workflow changed;
 #   markdown  runs when a Markdown file, the Markdown config or this workflow changed.
 # A check that does not apply is skipped, and the aggregator "ci" accepts a skip for it. A check that
-# applies must succeed. A cancelled or failed job always fails "ci".
+# applies must succeed. A cancelled or failed job fails "ci", with one exception: when the repository
+# variable MACOS_FAILURE_IGNORED is "true", the macOS test job may fail or never run. GitHub's hosted
+# macOS runners are often unavailable: a job that waits 15 minutes for one is abandoned, which
+# continue-on-error does not cover, so "ci" asks the API which test jobs did not pass and accepts
+# the run when every one of them is macOS.
 on:
   pull_request:
   push:
@@ -93,6 +97,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    # A failing macOS test does not fail the job's result (see MACOS_FAILURE_IGNORED above).
+    continue-on-error: ${{ matrix.os == 'macos-latest' && vars.MACOS_FAILURE_IGNORED == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -153,15 +159,37 @@ jobs:
     needs: [changes, lint, test, build, markdown]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read # to list the test jobs when MACOS_FAILURE_IGNORED is "true"
     steps:
       - name: Every check that applies must have passed
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
           MARKDOWN: ${{ needs.changes.outputs.markdown }}
-          GO_CHECKS: ${{ needs.lint.result }} ${{ needs.test.result }} ${{ needs.build.result }}
+          LINT: ${{ needs.lint.result }}
+          TEST: ${{ needs.test.result }}
+          BUILD: ${{ needs.build.result }}
           MD_CHECK: ${{ needs.markdown.result }}
+          MACOS_FAILURE_IGNORED: ${{ vars.MACOS_FAILURE_IGNORED }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
         run: |
+          # With MACOS_FAILURE_IGNORED, the test job passes when every test job that did not pass is
+          # macOS: a failed test, or a job abandoned after waiting 15 minutes for a runner.
+          if [ "${TEST}" != success ] && [ "${TEST}" != skipped ] && [ "${MACOS_FAILURE_IGNORED}" = true ]; then
+            others=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=100" --paginate \
+              --jq '.jobs[] | select(.name | startswith("test (")) | select(.name | contains("macos") | not)
+                    | select(.conclusion != "success") | "\(.name): \(.conclusion)"')
+            if [ -z "${others}" ]; then
+              echo "test: ${TEST}, from macOS only; MACOS_FAILURE_IGNORED is true, so it passes"
+              TEST=success
+            else
+              echo "test jobs other than macOS did not pass: ${others}"
+            fi
+          fi
+          GO_CHECKS="${LINT} ${TEST} ${BUILD}"
           echo "changes: ${CHANGES}; code: ${CODE}; markdown: ${MARKDOWN}"
           echo "go checks (lint, test, build): ${GO_CHECKS}; markdown: ${MD_CHECK}"
           if [ "${CHANGES}" != success ]; then echo "the change check did not pass"; exit 1; fi
