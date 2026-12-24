@@ -60,7 +60,7 @@ ucr governments --working
 ucr update --db ~/.ucrecords/data/ucrecords.sqlite --url https://ucrecords.zippysoft.us/ucrecords.sqlite
 ```
 
-Vector and hybrid search need a local [Ollama](https://ollama.com) server with the pinned model:
+Vector and hybrid search need a local [Ollama](https://ollama.com) server with the pinned model. The database stores each vector as int8 with a scale, 1,024 vectors to a row (schema version 4), and `ucr` ranks by scanning them in pure Go: no SQLite extension is loaded.
 
 ```sh
 ollama pull nomic-embed-text:v1.5

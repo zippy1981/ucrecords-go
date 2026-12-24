@@ -1,4 +1,4 @@
--- Copied from union-county-records schema/ucrecords.sql (schema version 3.1). Keep in sync with the Python pipeline.
+-- Declarative schema for the published SQLite database (ucrecords.sqlite).
 -- Applied with sqldef:  sqlite3def --file schema/ucrecords.sql data/ucrecords.sqlite
 -- Then schema/lookups.sql is applied: it holds the static rows of the lookup tables.
 -- Edit this file, never hand-run ALTERs. `make schema-plan` shows the diff first.
@@ -21,7 +21,7 @@ CREATE TABLE government_type (
 
 CREATE TABLE platform (
     id          INTEGER PRIMARY KEY,
-    name        TEXT NOT NULL UNIQUE      -- the registry's platform, e.g. 'civicplus_agendacenter'
+    name        TEXT NOT NULL UNIQUE      -- the sources.yaml platform, e.g. 'civicplus_agendacenter'
 );
 
 CREATE TABLE document_kind (
@@ -45,14 +45,14 @@ CREATE TABLE meeting_type (
 
 CREATE TABLE governments (
     id                  INTEGER PRIMARY KEY,
-    slug                TEXT NOT NULL UNIQUE,   -- the registry's id, e.g. 'cranford'
+    slug                TEXT NOT NULL UNIQUE,   -- sources.yaml id, e.g. 'cranford'
     name                TEXT NOT NULL,
     government_type_id  INTEGER NOT NULL REFERENCES government_type(id),
     platform_id         INTEGER NOT NULL REFERENCES platform(id),
-    status              TEXT NOT NULL,          -- working | pending
+    status              TEXT NOT NULL,          -- sources.yaml: working | pending
     index_url           TEXT,                   -- the page the adapter lists from
     verify              INTEGER NOT NULL DEFAULT 0 CHECK (verify IN (0, 1)),  -- 1 = inferred, check it
-    notes               TEXT                    -- free text from the registry
+    notes               TEXT                    -- free text from sources.yaml
 );
 
 -- One row per meeting: the agenda, the minutes and the attachments that belong to it together.
@@ -164,9 +164,9 @@ CREATE VIRTUAL TABLE pages_fts USING fts5 (
 
 -- ---------------------------------------------------------------------------
 -- Chunks and embeddings.
--- Vectors are stored here as float32 BLOBs (sqldef cannot load extensions).
--- The serve stage also builds a derived sqlite-vec index (vec0 table
--- chunk_vectors) after loading the extension. That index is not declared here.
+-- Vectors are stored as int8, 1,024 to a row, in chunk_vector_blocks (docs/adr/0006). The
+-- float32 vectors are published in data/embeddings/*.parquet. There is no sqlite-vec index:
+-- ucr reads the blocks in pure Go (it cannot load extensions).
 -- ---------------------------------------------------------------------------
 
 -- One chunking: its size, overlap and header rule. A chunk set is stored once; every embedding run
@@ -206,13 +206,15 @@ CREATE TABLE chunks (
 
 CREATE INDEX chunks_document ON chunks (document_id);
 CREATE INDEX chunks_set ON chunks (chunk_set_id);
--- Schema 3.1: ask and search filter documents by kind and by meeting date.
+-- ask and search filter documents by kind and by meeting date. Measured on a copy of the published
+-- database (282,876 chunks): with these two indexes a vector search filtered to minutes is 1.5x
+-- faster, and one filtered by a date range is about 10% faster. Keyword search does not use them.
 CREATE INDEX documents_kind ON documents (kind_id);
 CREATE INDEX documents_date ON documents (meeting_date);
 
--- The schema version as this database records it. user_version holds the major version; the minor is
--- here, so a minor change does not change user_version and older readers keep working. serve writes
--- the one row.
+-- The schema version (schema/VERSION) as this database records it. user_version holds the major
+-- version; the minor is here, so a minor change does not change user_version and older readers keep
+-- working. serve writes the one row.
 CREATE TABLE schema_info (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
     major   INTEGER NOT NULL,
@@ -234,12 +236,19 @@ CREATE TABLE embedding_models (
     canary_vector  BLOB                     -- float32 little-endian; null when the canary failed
 );
 
-CREATE TABLE chunk_embeddings (
+-- One embedding run's vectors, up to 1,024 to a row, in chunk-id order. Vector i of a block is
+-- chunk_ids[i]; its values are int8 and value = int8 * scales[i], where the scale is the vector's
+-- largest absolute value / 127 (0 for a zero vector). Cosine similarity does not depend on the
+-- scale, so a search can rank by the int8 values alone. See src/ucrecords/vectors.py.
+CREATE TABLE chunk_vector_blocks (
     id                  INTEGER PRIMARY KEY,
-    chunk_id            INTEGER NOT NULL REFERENCES chunks(id),
     embedding_run_id    INTEGER NOT NULL REFERENCES embedding_runs(id),
-    embedding           BLOB NOT NULL,      -- float32 little-endian, dimensions from embedding_runs
-    UNIQUE (chunk_id, embedding_run_id)
+    block_no            INTEGER NOT NULL,   -- 0, 1, 2, ... within the run
+    vectors             INTEGER NOT NULL,   -- vectors in the block, 1 to 1,024
+    chunk_ids           BLOB NOT NULL,      -- one little-endian int64 chunks.id per vector
+    scales              BLOB NOT NULL,      -- one little-endian float32 per vector
+    embeddings          BLOB NOT NULL,      -- vectors x dimensions int8 values, vector after vector
+    UNIQUE (embedding_run_id, block_no)
 );
 
 CREATE VIRTUAL TABLE chunks_fts USING fts5 (
