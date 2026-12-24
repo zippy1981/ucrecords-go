@@ -1,0 +1,10 @@
+{
+  "name": "wazero-ort-spike-tools",
+  "private": true,
+  "type": "module",
+  "description": "Produces the reference vectors and token ids for the wazero spike, with ONNX Runtime Web 1.22 and transformers.js.",
+  "dependencies": {
+    "@huggingface/transformers": "3.8.1",
+    "onnxruntime-web": "1.22.0"
+  }
+}
