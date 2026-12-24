@@ -323,3 +323,52 @@ func TestTheWholeDocumentSettingTurnsItOff(t *testing.T) {
 		t.Errorf("--whole-document did not override the setting: exit %d\n%s", code, out)
 	}
 }
+
+// `ucr report meetings --format json`: a field missing in the database is null, never "".
+func TestReportJSONWritesNullForMissingValues(t *testing.T) {
+	code, out, errw := run(t, "report", "meetings", "--format", "json", "--db", storetest.New(t))
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errw)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	byURL := map[string]map[string]any{}
+	for _, r := range rows {
+		byURL[r["source_url"].(string)] = r
+	}
+	cases := []struct {
+		url, field string
+		want       any
+	}{
+		{"https://example.org/agenda-0401.pdf", "posted_at", nil},
+		{"https://example.org/agenda-0401.pdf", "posted_minus_meeting_days", nil},
+		{"https://example.org/agenda-0401.pdf", "meeting_type", "Official"},
+		{"https://example.org/agenda-0202.pdf", "meeting_id", nil},
+		{"https://example.org/agenda-0202.pdf", "meeting_type", nil},
+		{"https://example.org/agenda-0202.pdf", "posted_minus_meeting_days", float64(-3)},
+		{"https://example.org/minutes-0302.pdf", "meeting_id", "example-town:township-committee:2026-03-02"},
+	}
+	for _, c := range cases {
+		got, present := byURL[c.url][c.field]
+		if !present || got != c.want {
+			t.Errorf("%s %s = %#v (present %v), want %#v", c.url, c.field, got, present, c.want)
+		}
+	}
+	if strings.Contains(out, `": ""`) {
+		t.Errorf("an empty string was written:\n%s", out)
+	}
+}
+
+// The CSV keeps an empty cell for a missing value: null is a JSON form only.
+func TestReportCSVLeavesMissingValuesEmpty(t *testing.T) {
+	code, out, errw := run(t, "report", "meetings", "--format", "csv", "-g", "example-city", "--db", storetest.New(t))
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errw)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 2 || lines[1] != "example-city,agenda,2026-04-01,,,Official,Agenda April 1,example-city:city-council:2026-04-01,https://example.org/agenda-0401.pdf" {
+		t.Errorf("csv = %q", lines)
+	}
+}

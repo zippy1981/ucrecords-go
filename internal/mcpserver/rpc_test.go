@@ -205,3 +205,35 @@ func TestRPCNeverDownloads(t *testing.T) {
 		t.Errorf("error = %v; want the hint to run ucr update", e)
 	}
 }
+
+// The report's JSON-RPC rows: a field missing in the database is null, never "".
+func TestRPCReportRowsWriteNullForMissingValues(t *testing.T) {
+	replies := rpcExchange(t, Config{DBPath: storetest.New(t)},
+		`{"jsonrpc":"2.0","id":1,"method":"report_meetings","params":{}}`)
+	if e := errorOf(replies[0]); e != nil {
+		t.Fatalf("error: %v", e)
+	}
+	rows, _ := replies[0]["result"].(map[string]any)["rows"].([]any)
+	byURL := map[string]map[string]any{}
+	for _, r := range rows {
+		row := r.(map[string]any)
+		byURL[row["source_url"].(string)] = row
+	}
+	isNull := func(url, field string) {
+		t.Helper()
+		value, present := byURL[url][field]
+		if !present || value != nil {
+			t.Errorf("%s %s = %#v (present %v), want null", url, field, value, present)
+		}
+	}
+	isNull("https://example.org/agenda-0401.pdf", "posted_at")
+	isNull("https://example.org/agenda-0401.pdf", "posted_minus_meeting_days")
+	isNull("https://example.org/agenda-0202.pdf", "meeting_id")
+	isNull("https://example.org/agenda-0202.pdf", "meeting_type")
+	if got := byURL["https://example.org/agenda-0401.pdf"]["meeting_type"]; got != "Official" {
+		t.Errorf("April agenda meeting_type = %#v, want Official", got)
+	}
+	if got := byURL["https://example.org/agenda-0202.pdf"]["posted_at"]; got != "2026-01-30T12:00:00" {
+		t.Errorf("February agenda posted_at = %#v", got)
+	}
+}
