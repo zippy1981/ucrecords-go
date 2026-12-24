@@ -95,7 +95,7 @@ jobs:
           "${exe_abs}" help > /dev/null
           version="$("${exe_abs}" version)"
           echo "$version"
-          echo "$version" | grep -q "${GITHUB_REF_NAME}" || { echo "version is not stamped"; exit 1; }
+          grep -q "${GITHUB_REF_NAME}" <<<"$version" || { echo "version is not stamped"; exit 1; }
           # A read command with no database must fail with a plain message and create nothing.
           set +e
           out="$(cd "${RUNNER_TEMP}" && "${exe_abs}" search "bike lane" --db ./absent.sqlite 2>&1)"
@@ -103,12 +103,12 @@ jobs:
           set -e
           echo "$out"
           [ "$code" = 1 ] || { echo "expected exit 1, got $code"; exit 1; }
-          echo "$out" | grep -q "no database" || { echo "missing-database message not shown"; exit 1; }
+          grep -q "no database" <<<"$out" || { echo "missing-database message not shown"; exit 1; }
           [ ! -e "${RUNNER_TEMP}/absent.sqlite" ] || { echo "the database file was created"; exit 1; }
           # The Linux binary must not need glibc (built without cgo, see Build binary).
           if [ "$RUNNER_OS" = Linux ]; then
             file "${exe_abs}"
-            file "${exe_abs}" | grep -q "statically linked" || { echo "not a static binary"; exit 1; }
+            grep -q "statically linked" <<<"$(file "${exe_abs}")" || { echo "not a static binary"; exit 1; }
           fi
           echo "smoke test passed: $exe_abs"
       - name: Install Syft and Grype
