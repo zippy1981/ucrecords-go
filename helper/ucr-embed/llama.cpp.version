@@ -1,0 +1,4 @@
+# The llama.cpp source ucr-embed is built from. build.sh fetches this commit, which git verifies.
+# After changing it, run the vector check (README.md): a tokenizer change moves every vector.
+LLAMA_CPP_TAG=v1.2.0
+LLAMA_CPP_COMMIT=7b923e60af99239b876f33c192b736623ab573cf

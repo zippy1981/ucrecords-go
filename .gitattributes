@@ -1,3 +1,5 @@
 # The RPC manifest is compared byte for byte by a test, so it must keep LF line endings on every
 # platform: a Windows checkout with autocrlf would otherwise turn it into CRLF.
 rpc/methods.json text eol=lf
+# A shell reads these on Windows too, in the CI and release builds.
+helper/** text eol=lf
