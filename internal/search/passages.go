@@ -9,10 +9,8 @@ package search
 
 import (
 	"database/sql"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -229,60 +227,24 @@ func keywordRanking(db *sql.DB, query string, f Filters, setID int64, hasSet boo
 	return scanIDs(rows)
 }
 
-// vectorRanking scores every stored vector for the model by cosine similarity with the query.
-// The Python module uses sqlite-vec when it is loaded; this port always scans, which gives the
-// same ranking and needs no extension.
+// vectorRanking ranks the model's stored vectors by cosine similarity with the query and returns
+// the best candidates. With filters, only the chunks that pass them are scored.
 func vectorRanking(db *sql.DB, query []float64, model string, f Filters) ([]int64, error) {
-	where, params := f.clause()
-	args := append([]any{model}, params...)
-	rows, err := db.Query(
-		`SELECT e.chunk_id, e.embedding FROM chunk_embeddings e
-		 JOIN embedding_runs r ON r.id = e.embedding_run_id
-		 JOIN chunks c ON c.id = e.chunk_id
-		 JOIN document_info d ON d.id = c.document_id
-		 WHERE r.model = ? AND `+where, args...)
-	if err != nil {
-		return nil, fmt.Errorf("vector search: %w", err)
-	}
-	defer rows.Close()
-
-	type scored struct {
-		id    int64
-		score float64
-	}
-	var all []scored
-	for rows.Next() {
-		var id int64
-		var blob []byte
-		if err := rows.Scan(&id, &blob); err != nil {
-			return nil, err
-		}
-		vec, err := fromBlob(blob)
-		if err != nil {
-			return nil, fmt.Errorf("chunk %d: %w", id, err)
-		}
-		if len(vec) != len(query) {
-			return nil, fmt.Errorf("query has %d dimensions, stored vectors have %d", len(query), len(vec))
-		}
-		all = append(all, scored{id, cosine(query, vec)})
-	}
-	if err := rows.Err(); err != nil {
+	run, ok, err := runForModel(db, model)
+	if err != nil || !ok {
 		return nil, err
 	}
-	sort.SliceStable(all, func(i, j int) bool {
-		if all[i].score != all[j].score {
-			return all[i].score > all[j].score
+	var allowed map[int64]struct{}
+	if f.Active() {
+		if allowed, err = allowedChunks(db, f); err != nil {
+			return nil, err
 		}
-		return all[i].id > all[j].id // ties: larger id first, as the Python tuple sort does
-	})
-	if len(all) > candidates {
-		all = all[:candidates]
 	}
-	ids := make([]int64, len(all))
-	for i, s := range all {
-		ids[i] = s.id
+	all, err := blockScores(db, run, query, allowed)
+	if err != nil {
+		return nil, err
 	}
-	return ids, nil
+	return topIDs(all, candidates), nil
 }
 
 // fuse combines rankings with reciprocal rank fusion. It returns each chunk's fused score, the
@@ -411,31 +373,6 @@ func scanIDs(rows *sql.Rows) ([]int64, error) {
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
-}
-
-// fromBlob decodes little-endian float32 values, the layout the pipeline stores.
-func fromBlob(blob []byte) ([]float64, error) {
-	if len(blob)%4 != 0 {
-		return nil, fmt.Errorf("embedding blob is %d bytes, not a multiple of 4", len(blob))
-	}
-	out := make([]float64, len(blob)/4)
-	for i := range out {
-		out[i] = float64(math.Float32frombits(binary.LittleEndian.Uint32(blob[i*4:])))
-	}
-	return out, nil
-}
-
-func cosine(a, b []float64) float64 {
-	var dot, na, nb float64
-	for i := range a {
-		dot += a[i] * b[i]
-		na += a[i] * a[i]
-		nb += b[i] * b[i]
-	}
-	if na == 0 || nb == 0 {
-		return 0
-	}
-	return dot / (math.Sqrt(na) * math.Sqrt(nb))
 }
 
 // prefix returns at most n bytes of s. Hashes are ASCII, so this never splits a character.

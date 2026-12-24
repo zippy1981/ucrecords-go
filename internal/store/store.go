@@ -70,8 +70,8 @@ func RequireTable(db *sql.DB, name string) error {
 // additive (a new index, table or view), so every minor of SchemaMajor is read. See CLAUDE.md,
 // "Schema versions" in union-county-records.
 const (
-	SchemaMajor = 3
-	SchemaMinor = 1
+	SchemaMajor = 4
+	SchemaMinor = 0
 )
 
 // RequireCurrentSchema returns an error unless the database has the major schema version this tool

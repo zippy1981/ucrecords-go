@@ -28,8 +28,8 @@ const Model = "test-embed"
 // SchemaMajor and SchemaMinor are the schema version the fixture is built at. It matches
 // schema/VERSION in union-county-records.
 const (
-	SchemaMajor = 3
-	SchemaMinor = 1
+	SchemaMajor = 4
+	SchemaMinor = 0
 )
 
 // SmallModel and SmallSet name a second embedding run on a second chunk set, added by AddSmallSet.
@@ -63,19 +63,50 @@ func AddSmallSet(t testing.TB, path string) {
 			t.Fatalf("add small set: %v", err)
 		}
 	}
-	if _, err := db.Exec(`INSERT INTO chunk_embeddings (chunk_id, embedding_run_id, embedding) VALUES (4, 2, ?)`,
-		blob([]float32{0.9, 0.1, 0})); err != nil {
-		t.Fatal(err)
-	}
+	AddBlock(t, db, 2, 0, []int64{4}, [][]float32{{0.9, 0.1, 0}})
 }
 
-// blob encodes an embedding the way the pipeline stores it: float32, little-endian.
-func blob(v []float32) []byte {
-	out := make([]byte, 4*len(v))
-	for i, f := range v {
-		binary.LittleEndian.PutUint32(out[i*4:], math.Float32bits(f))
+// Block is one chunk_vector_blocks row, encoded the way the pipeline writes it
+// (union-county-records src/ucrecords/vectors.py).
+type Block struct {
+	ChunkIDs   []byte // little-endian int64 per vector
+	Scales     []byte // little-endian float32 per vector
+	Embeddings []byte // int8 values, vector after vector
+}
+
+// EncodeBlock quantizes the vectors as the pipeline does: scale = largest absolute value / 127,
+// value = round(v / scale) to the nearest even, between -127 and 127. A zero vector has scale 0.
+func EncodeBlock(ids []int64, vecs [][]float32) Block {
+	var b Block
+	for i, v := range vecs {
+		b.ChunkIDs = binary.LittleEndian.AppendUint64(b.ChunkIDs, uint64(ids[i]))
+		var top float32
+		for _, x := range v {
+			top = max(top, float32(math.Abs(float64(x))))
+		}
+		scale := top / 127
+		b.Scales = binary.LittleEndian.AppendUint32(b.Scales, math.Float32bits(scale))
+		for _, x := range v {
+			q := 0.0
+			if scale != 0 {
+				q = math.Max(-127, math.Min(127, math.RoundToEven(float64(x/scale))))
+			}
+			b.Embeddings = append(b.Embeddings, byte(int8(q)))
+		}
 	}
-	return out
+	return b
+}
+
+// AddBlock writes one block of vectors for the run.
+func AddBlock(t testing.TB, db *sql.DB, runID, blockNo int64, ids []int64, vecs [][]float32) {
+	t.Helper()
+	b := EncodeBlock(ids, vecs)
+	if _, err := db.Exec(
+		`INSERT INTO chunk_vector_blocks (embedding_run_id, block_no, vectors, chunk_ids, scales, embeddings)
+		 VALUES (?, ?, ?, ?, ?, ?)`, runID, blockNo, len(ids), b.ChunkIDs, b.Scales, b.Embeddings,
+	); err != nil {
+		t.Fatalf("add vector block: %v", err)
+	}
 }
 
 // New creates a database file in a temporary folder and returns its path.
@@ -108,20 +139,12 @@ func New(t testing.TB) string {
 			t.Fatalf("fixture %q: %v", stmt, err)
 		}
 	}
-	// Embedding per chunk id (chunk ids are integers in the current schema).
-	vectors := map[int]([]float32){
-		1: {1, 0, 0},     // aa11 page 1, "bike lane on Main Street"
-		2: {0, 1, 0},     // aa11 page 2, "roll call"
-		3: {0.9, 0.1, 0}, // bb22, "bike lane ordinance"
-	}
-	for id, v := range vectors {
-		if _, err := db.Exec(
-			`INSERT INTO chunk_embeddings (chunk_id, embedding_run_id, embedding) VALUES (?, 1, ?)`,
-			id, blob(v),
-		); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// One block of Model's vectors, one per chunk, in chunk-id order.
+	AddBlock(t, db, 1, 0, []int64{1, 2, 3}, [][]float32{
+		{1, 0, 0},     // aa11 page 1, "bike lane on Main Street"
+		{0, 1, 0},     // aa11 page 2, "roll call"
+		{0.9, 0.1, 0}, // bb22, "bike lane ordinance"
+	})
 	return path
 }
 
