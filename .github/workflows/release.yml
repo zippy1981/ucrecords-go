@@ -1,6 +1,7 @@
 # Release: when a tag v* or pre-release-* is pushed (pre-release-* is marked as a prerelease), run the
 # tests, build the binaries for Linux (x86_64, arm64), Windows and macOS (arm64), smoke-test each one on
-# its own platform, and attach them to a GitHub release.
+# its own platform, and attach them to a GitHub release. Each archive and extension holds ucr and its
+# embedding helper, ucr-embed (C++, see helper/ucr-embed).
 name: Release
 
 on:
@@ -88,6 +89,9 @@ jobs:
         run: |
           go build -trimpath -ldflags "-s -w -X github.com/zippy1981/ucrecords-go/internal/cli.Version=${GITHUB_REF_NAME}" \
             -o "dist/ucr${{ matrix.ext }}" ./cmd/ucr
+      - name: Build the embedding helper
+        shell: bash
+        run: helper/ucr-embed/build.sh dist
       - name: Smoke test
         shell: bash
         run: |
@@ -109,7 +113,17 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             file "${exe_abs}"
             grep -q "statically linked" <<<"$(file "${exe_abs}")" || { echo "not a static binary"; exit 1; }
+            grep -q "statically linked" <<<"$(file dist/ucr-embed)" || { echo "ucr-embed is not static"; exit 1; }
           fi
+          # The helper starts on this platform and answers in its protocol. CI checks its vectors
+          # (the helper job in ci.yml); that needs the model.
+          set +e
+          out="$(echo '{"text":"x"}' | "dist/ucr-embed${{ matrix.ext }}" --model ./absent.gguf 2> /dev/null)"
+          code=$?
+          set -e
+          echo "$out"
+          [ "$code" = 1 ] || { echo "ucr-embed: expected exit 1, got $code"; exit 1; }
+          grep -q '"error":"cannot load the model' <<<"$out" || { echo "ucr-embed did not answer"; exit 1; }
           echo "smoke test passed: $exe_abs"
       - name: Install Syft and Grype
         shell: bash
@@ -126,6 +140,10 @@ jobs:
           # A fixable High or Critical in the published binary's modules fails the release. Findings
           # without a fix are not gated: nothing can be done about them yet.
           "$RUNNER_TEMP/bin/grype${{ matrix.ext }}" "sbom:${sbom}" --only-fixed --fail-on high
+          # Syft cannot see what is compiled into a C++ program, so its build writes the SBOM.
+          helper_sbom="ucr-embed-${tag}-${{ matrix.name }}.cdx.json"
+          cp dist/ucr-embed.cdx.json "${helper_sbom}"
+          "$RUNNER_TEMP/bin/grype${{ matrix.ext }}" "sbom:${helper_sbom}" --only-fixed --fail-on high
 
       - name: Pack the Claude Desktop extension (.mcpb)
         shell: bash
@@ -141,15 +159,15 @@ jobs:
             *) platform=linux ;;
           esac
           packaging/mcpb/pack.sh "dist/ucr${{ matrix.ext }}" "$version" "$platform" \
-            "ucr-${tag}-${{ matrix.name }}.mcpb"
+            "ucr-${tag}-${{ matrix.name }}.mcpb" dist
 
       - name: Archive (Unix)
         if: matrix.archive == 'tar'
-        run: tar -czf "ucr-${GITHUB_REF_NAME}-${{ matrix.name }}.tar.gz" -C dist "ucr${{ matrix.ext }}"
+        run: tar -czf "ucr-${GITHUB_REF_NAME}-${{ matrix.name }}.tar.gz" -C dist ucr ucr-embed THIRD-PARTY-LICENSES.txt
       - name: Archive (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
-        run: Compress-Archive -Path dist/ucr.exe -DestinationPath "ucr-$env:GITHUB_REF_NAME-${{ matrix.name }}.zip"
+        run: Compress-Archive -Path dist/ucr.exe, dist/ucr-embed.exe, dist/THIRD-PARTY-LICENSES.txt -DestinationPath "ucr-$env:GITHUB_REF_NAME-${{ matrix.name }}.zip"
       - name: Attest the build provenance (archives and bundles)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

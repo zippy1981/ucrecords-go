@@ -28,7 +28,7 @@ make build      # writes bin/ucr
 
 ### Verify a download
 
-Each release file (the archives, the Claude Desktop `.mcpb` bundles, and the Windows zip) carries a
+Each release file (the archives, which hold `ucr` and `ucr-embed`, the Claude Desktop `.mcpb` bundles, and the Windows zip) carries a
 build-provenance attestation, made by this repository's release workflow. To check a file you downloaded
 (you need the [GitHub CLI](https://cli.github.com)):
 
@@ -60,7 +60,16 @@ ucr governments --working
 ucr update --db ~/.ucrecords/data/ucrecords.sqlite --url https://ucrecords.zippysoft.us/ucrecords.sqlite
 ```
 
-Vector and hybrid search need a local [Ollama](https://ollama.com) server with the pinned model. The database stores each vector as int8 with a scale, 1,024 vectors to a row (schema version 4), and `ucr` ranks by scanning them in pure Go: no SQLite extension is loaded.
+Vector and hybrid search need the pinned embedding model. The database stores each vector as int8 with a scale, 1,024 vectors to a row (schema version 4), and `ucr` ranks by scanning them in pure Go: no SQLite extension is loaded.
+
+The release archives include `ucr-embed`, which runs it without a server. Keep it in the same folder as `ucr`, and download the model once:
+
+```sh
+ucr model
+ucr ask "bike lane" -m hybrid -f table
+```
+
+A `ucr` from `go install` or `make build` has no `ucr-embed` beside it. Build one with `helper/ucr-embed/build.sh`, or use a local [Ollama](https://ollama.com) server:
 
 ```sh
 ollama pull nomic-embed-text:v1.5
@@ -144,7 +153,11 @@ SQLite's own memory (`modernc.org/sqlite`) is outside the Go heap. Compare `go_m
 
 The release assets include `ucrecords-<version>-<platform>.mcpb` for Linux, macOS (arm64) and Windows, a single file that Claude Desktop can install as an extension. It runs the same read-only tools as `ucr mcp` (`search_passages`, `report_meetings`, `list_governments`). To build one for your machine, run `make mcpb VERSION=0.1.0` (Linux or macOS); the file is written to `dist/`.
 
-To install it in Claude Desktop, as its help article describes: open Settings, then Desktop app, then Extensions, then Advanced settings, then Extension Developer, and choose "Install Extension…". Select the `.mcpb` file and follow the prompts. The extension reads `~/.ucrecords/data/ucrecords.sqlite`, so run `ucr update` in a terminal first. Menu names can change between Claude Desktop versions.
+To install it in Claude Desktop, as its help article describes: open Settings, then Desktop app, then Extensions, then Advanced settings, then Extension Developer, and choose "Install Extension…". Select the `.mcpb` file and follow the prompts. The extension reads `~/.ucrecords/data/ucrecords.sqlite` and downloads the published database when it is not there.
+
+The extension holds `ucr` and its embedding helper, `ucr-embed`, so vector and hybrid search need no Ollama server. The helper's model file (262 MB) is not inside: it is downloaded the first time a search needs it, to `~/.ucrecords/models`. That happens only when the database has vectors. Questions are embedded on your computer. On an Intel or AMD computer the helper needs AVX2 (2013 and later); without it, search uses Ollama or keywords. To build an extension with the helper, run `helper/ucr-embed/build.sh dist` and give `dist` to `packaging/mcpb/pack.sh` as its last argument.
+
+Menu names can change between Claude Desktop versions.
 
 ## MCP (AI assistants)
 
