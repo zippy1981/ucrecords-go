@@ -5,7 +5,7 @@ go 1.26.12
 require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	golang.org/x/term v0.48.0
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 	modernc.org/sqlite v1.64.0
 )
 
