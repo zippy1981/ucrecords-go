@@ -21,7 +21,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/zippy1981/ucrecords-go/internal/dbfetch"
-	"github.com/zippy1981/ucrecords-go/internal/ollama"
+	"github.com/zippy1981/ucrecords-go/internal/embed"
 	"github.com/zippy1981/ucrecords-go/internal/report"
 	"github.com/zippy1981/ucrecords-go/internal/search"
 	"github.com/zippy1981/ucrecords-go/internal/store"
@@ -29,10 +29,11 @@ import (
 
 // Config says where the data is and which tools to offer.
 type Config struct {
-	Version   string
-	DBPath    string
-	OllamaURL string
-	Model     string
+	Version string
+	DBPath  string
+	// Embed says how a question is embedded: with the ucr-embed helper or an Ollama server.
+	Embed embed.Config
+	Model string
 	// ModelGiven is true when the model was named at startup. The small run is then not used as
 	// a fallback, as the CLI does not use it when --model is given.
 	ModelGiven bool
@@ -349,13 +350,19 @@ func (s *service) fillStatus(res *UpdateResult, message string) {
 
 // modelProblem returns why the embedding model cannot be used, or "" when it can. The answer is
 // cached for modelCacheTTL.
+//
+// The helper is not cached: checking it is a look at two files, and its model file can arrive at
+// any time.
 func (s *service) modelProblem(ctx context.Context, model string) string {
+	if s.cfg.Embed.HelperReady(model) {
+		return ""
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if p, ok := s.probes[model]; ok && time.Since(p.at) < modelCacheTTL {
 		return p.reason
 	}
-	reason := ollama.ModelReason(ctx, s.cfg.OllamaURL, model)
+	reason := s.cfg.Embed.ModelReason(ctx, model)
 	s.probes[model] = probe{at: time.Now(), reason: reason}
 	return reason
 }
@@ -463,11 +470,18 @@ func (s *service) searchPassages(ctx context.Context, _ *mcp.CallToolRequest, in
 		WholeDocument: s.cfg.WholeDocument,
 	}
 	if mode != search.ModeKeyword {
-		vec, err := ollama.New(s.cfg.OllamaURL, model).EmbedQuery(ctx, in.Question)
-		if err != nil {
+		vec, err := s.cfg.Embed.Query(ctx, model, in.Question)
+		switch {
+		case err == nil:
+			opts.QueryVec = vec
+		case explicit || ctx.Err() != nil:
 			return nil, res, err
+		default:
+			// Hybrid was the default, not a request: keyword results are better than none.
+			notice := fmt.Sprintf("could not embed the question: %v; reverting to keyword search", err)
+			res.Notice = &notice
+			mode, opts.Mode = search.ModeKeyword, search.ModeKeyword
 		}
-		opts.QueryVec = vec
 	}
 
 	if opts.Filters.Governments, err = store.ResolveGovernments(db, governmentInput); err != nil {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/zippy1981/ucrecords-go/internal/embed"
 	"github.com/zippy1981/ucrecords-go/internal/storetest"
 )
 
@@ -278,7 +279,7 @@ func TestSearchKeywordCitesItsSource(t *testing.T) {
 
 func TestDefaultModeIsHybridWhenTheModelIsInstalled(t *testing.T) {
 	srv := fakeOllama(t, storetest.Model)
-	s := connect(t, Config{DBPath: storetest.New(t), OllamaURL: srv.URL, Model: storetest.Model})
+	s := connect(t, Config{DBPath: storetest.New(t), Embed: embed.Config{OllamaURL: srv.URL}, Model: storetest.Model})
 	var res SearchResult
 	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
 	if res.ModeUsed != "hybrid" || res.Notice != nil {
@@ -291,7 +292,7 @@ func TestDefaultModeIsHybridWhenTheModelIsInstalled(t *testing.T) {
 
 func TestDefaultModeRevertsToKeywordWithANotice(t *testing.T) {
 	srv := fakeOllama(t, "some-other-model:latest")
-	s := connect(t, Config{DBPath: storetest.New(t), OllamaURL: srv.URL, Model: storetest.Model})
+	s := connect(t, Config{DBPath: storetest.New(t), Embed: embed.Config{OllamaURL: srv.URL}, Model: storetest.Model})
 	var res SearchResult
 	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
 	if res.ModeUsed != "keyword" || res.Notice == nil || !strings.Contains(*res.Notice, "reverting to keyword search") {
@@ -306,7 +307,7 @@ func TestDefaultModeRevertsWhenNoServerAnswers(t *testing.T) {
 	srv := fakeOllama(t)
 	url := srv.URL
 	srv.Close()
-	s := connect(t, Config{DBPath: storetest.New(t), OllamaURL: url, Model: storetest.Model})
+	s := connect(t, Config{DBPath: storetest.New(t), Embed: embed.Config{OllamaURL: url}, Model: storetest.Model})
 	var res SearchResult
 	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
 	if res.Notice == nil || !strings.Contains(*res.Notice, "no Ollama server") {
@@ -316,7 +317,7 @@ func TestDefaultModeRevertsWhenNoServerAnswers(t *testing.T) {
 
 func TestExplicitHybridWithNoModelIsAnError(t *testing.T) {
 	srv := fakeOllama(t)
-	s := connect(t, Config{DBPath: storetest.New(t), OllamaURL: srv.URL, Model: storetest.Model})
+	s := connect(t, Config{DBPath: storetest.New(t), Embed: embed.Config{OllamaURL: srv.URL}, Model: storetest.Model})
 	res := call(t, s, "search_passages", map[string]any{"question": "bike lane", "mode": "hybrid"}, nil)
 	if !res.IsError || !strings.Contains(errorText(res), "no embedding model found") {
 		t.Errorf("explicit hybrid did not fail: %q", errorText(res))
@@ -477,8 +478,8 @@ func smallRunDB(t *testing.T) string {
 func TestDefaultModelMissingUsesTheSmallRun(t *testing.T) {
 	srv := fakeOllama(t, storetest.SmallModel)
 	s := connect(t, Config{
-		DBPath:    smallRunDB(t),
-		OllamaURL: srv.URL, Model: storetest.Model, SmallModel: storetest.SmallModel,
+		DBPath: smallRunDB(t),
+		Embed:  embed.Config{OllamaURL: srv.URL}, Model: storetest.Model, SmallModel: storetest.SmallModel,
 	})
 	var res SearchResult
 	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
@@ -493,8 +494,8 @@ func TestDefaultModelMissingUsesTheSmallRun(t *testing.T) {
 func TestNamedModelDoesNotFallBackToTheSmallRun(t *testing.T) {
 	srv := fakeOllama(t, storetest.SmallModel)
 	s := connect(t, Config{
-		DBPath:    smallRunDB(t),
-		OllamaURL: srv.URL, Model: storetest.Model, SmallModel: storetest.SmallModel, ModelGiven: true,
+		DBPath: smallRunDB(t),
+		Embed:  embed.Config{OllamaURL: srv.URL}, Model: storetest.Model, SmallModel: storetest.SmallModel, ModelGiven: true,
 	})
 	var res SearchResult
 	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)
@@ -506,8 +507,8 @@ func TestNamedModelDoesNotFallBackToTheSmallRun(t *testing.T) {
 func TestNoSmallRunInTheDatabaseRevertsToKeyword(t *testing.T) {
 	srv := fakeOllama(t, storetest.SmallModel)
 	s := connect(t, Config{
-		DBPath:    storetest.New(t),
-		OllamaURL: srv.URL, Model: storetest.Model, SmallModel: storetest.SmallModel,
+		DBPath: storetest.New(t),
+		Embed:  embed.Config{OllamaURL: srv.URL}, Model: storetest.Model, SmallModel: storetest.SmallModel,
 	})
 	var res SearchResult
 	call(t, s, "search_passages", map[string]any{"question": "bike lane"}, &res)

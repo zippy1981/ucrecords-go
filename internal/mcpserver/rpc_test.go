@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zippy1981/ucrecords-go/internal/embed"
 	"github.com/zippy1981/ucrecords-go/internal/storetest"
 )
 
@@ -54,7 +55,7 @@ func TestRPCSearchFallsBackToKeywordWithoutOllama(t *testing.T) {
 	srv := fakeOllama(t)
 	url := srv.URL
 	srv.Close() // no Ollama server answers
-	cfg := Config{DBPath: storetest.New(t), OllamaURL: url, Model: storetest.Model}
+	cfg := Config{DBPath: storetest.New(t), Embed: embed.Config{OllamaURL: url}, Model: storetest.Model}
 	replies := rpcExchange(t, cfg,
 		`{"jsonrpc":"2.0","id":"q1","method":"search_passages","params":{"question":"bike lane"}}`)
 	if errorOf(replies[0]) != nil {
@@ -79,7 +80,7 @@ func TestRPCExplicitHybridFallsBackWithoutOllama(t *testing.T) {
 	srv := fakeOllama(t)
 	url := srv.URL
 	srv.Close()
-	cfg := Config{DBPath: storetest.New(t), OllamaURL: url, Model: storetest.Model}
+	cfg := Config{DBPath: storetest.New(t), Embed: embed.Config{OllamaURL: url}, Model: storetest.Model}
 	replies := rpcExchange(t, cfg,
 		`{"jsonrpc":"2.0","id":1,"method":"search_passages","params":{"question":"bike lane","mode":"hybrid"}}`)
 	if errorOf(replies[0]) != nil {
@@ -98,7 +99,7 @@ func TestRPCExplicitVectorStillFailsWithoutModel(t *testing.T) {
 	srv := fakeOllama(t)
 	url := srv.URL
 	srv.Close()
-	cfg := Config{DBPath: storetest.New(t), OllamaURL: url, Model: storetest.Model}
+	cfg := Config{DBPath: storetest.New(t), Embed: embed.Config{OllamaURL: url}, Model: storetest.Model}
 	replies := rpcExchange(t, cfg,
 		`{"jsonrpc":"2.0","id":2,"method":"search_passages","params":{"question":"bike lane","mode":"vector"}}`)
 	if e := errorOf(replies[0]); e == nil || !strings.Contains(e["message"].(string), "no embedding model found") {
@@ -108,7 +109,7 @@ func TestRPCExplicitVectorStillFailsWithoutModel(t *testing.T) {
 
 func TestRPCSearchUsesOllamaWhenItIsThere(t *testing.T) {
 	srv := fakeOllama(t, storetest.Model)
-	cfg := Config{DBPath: storetest.New(t), OllamaURL: srv.URL, Model: storetest.Model}
+	cfg := Config{DBPath: storetest.New(t), Embed: embed.Config{OllamaURL: srv.URL}, Model: storetest.Model}
 	replies := rpcExchange(t, cfg,
 		`{"jsonrpc":"2.0","id":2,"method":"search_passages","params":{"question":"bike lane"}}`)
 	res := replies[0]["result"].(map[string]any)

@@ -32,7 +32,7 @@ func runMCP(args []string, stderr io.Writer) int {
 	server := mcpserver.New(mcpserver.Config{
 		Version:       Version,
 		DBPath:        *dbPath,
-		OllamaURL:     *ollamaURL,
+		Embed:         embedConfig(flags, *ollamaURL),
 		Model:         *model,
 		ModelGiven:    flagSet(flags, "model") || os.Getenv("UCR_MODEL") != "",
 		SmallModel:    *smallModel,
