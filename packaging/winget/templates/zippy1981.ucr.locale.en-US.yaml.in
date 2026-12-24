@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: zippy1981.ucr
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: zippy1981
+PublisherUrl: https://github.com/zippy1981
+PublisherSupportUrl: https://github.com/zippy1981/ucrecords-go/issues
+PackageName: ucrecords
+PackageUrl: https://github.com/zippy1981/ucrecords-go
+License: MIT
+LicenseUrl: https://github.com/zippy1981/ucrecords-go/blob/main/LICENSE
+Copyright: Copyright (c) 2026 zippy1981
+ShortDescription: Read-only search and cited passages over Union County, NJ public records.
+Description: >-
+  ucr searches the published ucrecords database of Union County, NJ public records: cited passages
+  (keyword, or hybrid with a local Ollama model), meeting date reports, and a read-only MCP server
+  for AI assistants. It only reads the database; `ucr update` downloads a new one.
+Moniker: ucr
+Tags:
+  - public-records
+  - union-county
+  - search
+  - mcp
+ReleaseNotesUrl: https://github.com/zippy1981/ucrecords-go/releases/tag/@TAG@
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
