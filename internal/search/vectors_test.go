@@ -31,7 +31,7 @@ func TestEncodeBlockMatchesThePipeline(t *testing.T) {
 }
 
 func TestInt8CosineIsTheCosineOfTheStoredValues(t *testing.T) {
-	q := []float64{1, 2, 2}
+	q := []float32{1, 2, 2}
 	v := []byte{0xfd, 0, 4} // int8 (-3, 0, 4)
 	// dot = -3 + 8 = 5; |q| = 3; |v| = 5.
 	if got, want := int8Cosine(q, 3, v), 5.0/15; math.Abs(got-want) > 1e-12 {
@@ -40,10 +40,10 @@ func TestInt8CosineIsTheCosineOfTheStoredValues(t *testing.T) {
 }
 
 func TestInt8CosineOfAZeroVectorOrQueryIsZero(t *testing.T) {
-	if got := int8Cosine([]float64{1, 0}, 1, []byte{0, 0}); got != 0 {
+	if got := int8Cosine([]float32{1, 0}, 1, []byte{0, 0}); got != 0 {
 		t.Errorf("zero vector scored %v, want 0", got)
 	}
-	if got := int8Cosine([]float64{0, 0}, 0, []byte{1, 0}); got != 0 {
+	if got := int8Cosine([]float32{0, 0}, 0, []byte{1, 0}); got != 0 {
 		t.Errorf("zero query scored %v, want 0", got)
 	}
 }
@@ -75,7 +75,7 @@ func TestBlockScoresSkipsChunksTheFilterLeavesOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed, err := allowedChunks(db, run, Filters{Governments: []string{"example-town"}})
+	allowed, err := allowedChunks(db, Filters{Governments: []string{"example-town"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestBlockScoresSkipsChunksTheFilterLeavesOut(t *testing.T) {
 	}
 }
 
-func TestAllowedChunksAreThoseOfTheRunsChunkSet(t *testing.T) {
+func TestAFilteredRankingHoldsOnlyTheRunsOwnChunks(t *testing.T) {
 	path := storetest.New(t)
 	storetest.AddSmallSet(t, path)
 	db, err := sql.Open("sqlite", path)
@@ -99,16 +99,24 @@ func TestAllowedChunksAreThoseOfTheRunsChunkSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	run, _, err := runForModel(db, storetest.SmallModel)
+	f := Filters{Governments: []string{"example-city"}}
+	// The allowed list spans every chunk set: chunk 3 (nomic-1200) and chunk 4 (minilm-256).
+	allowed, err := allowedChunks(db, f)
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed, err := allowedChunks(db, run, Filters{Governments: []string{"example-city"}})
-	if err != nil {
-		t.Fatal(err)
+	if len(allowed) != 2 {
+		t.Fatalf("allowed = %v, want chunks 3 and 4", allowed)
 	}
-	if _, ok := allowed[4]; !ok || len(allowed) != 1 {
-		t.Errorf("allowed = %v, want only chunk 4 (set minilm-256); chunk 3 is on the other set", allowed)
+	// Each run's ranking holds only the chunks of its own set: its blocks hold no others.
+	for model, want := range map[string][]int64{storetest.Model: {3}, storetest.SmallModel: {4}} {
+		ids, err := vectorRanking(db, []float64{1, 0, 0}, model, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(ids, want) {
+			t.Errorf("%s ranking = %v, want %v", model, ids, want)
+		}
 	}
 }
 
@@ -179,12 +187,8 @@ func TestRunForModelReportsADatabaseError(t *testing.T) {
 
 func TestAllowedChunksReportsADatabaseError(t *testing.T) {
 	db := open(t)
-	run, _, err := runForModel(db, storetest.Model)
-	if err != nil {
-		t.Fatal(err)
-	}
 	db.Close()
-	if _, err := allowedChunks(db, run, Filters{Kinds: []string{"minutes"}}); err == nil {
+	if _, err := allowedChunks(db, Filters{Kinds: []string{"minutes"}}); err == nil {
 		t.Error("allowedChunks on a closed database returned no error")
 	}
 	if _, err := vectorRanking(db, []float64{1, 0, 0}, storetest.Model, Filters{Kinds: []string{"minutes"}}); err == nil {
@@ -196,5 +200,58 @@ func TestTopIDsBreaksTiesByTheLargerIDAndKeepsN(t *testing.T) {
 	all := []scored{{1, 0.5}, {2, 0.9}, {3, 0.5}, {4, 0.1}}
 	if got := topIDs(all, 3); !slices.Equal(got, []int64{2, 3, 1}) {
 		t.Errorf("topIDs = %v, want [2 3 1]", got)
+	}
+}
+
+func TestTopIDsMatchesAFullSort(t *testing.T) {
+	// Many ties and more scores than n, in an order that is not sorted.
+	var all []scored
+	for i := range 500 {
+		all = append(all, scored{int64(i), float64((i * 37) % 11)})
+	}
+	want := slices.Clone(all)
+	slices.SortFunc(want, func(a, b scored) int {
+		if better(a, b) {
+			return -1
+		}
+		return 1
+	})
+	for _, n := range []int{1, 7, 50, 500, 900} {
+		got := topIDs(slices.Clone(all), n)
+		k := min(n, len(want))
+		if len(got) != k {
+			t.Fatalf("n=%d: %d ids, want %d", n, len(got), k)
+		}
+		for i := range k {
+			if got[i] != want[i].id {
+				t.Fatalf("n=%d: position %d is %d, want %d", n, i, got[i], want[i].id)
+			}
+		}
+	}
+	if got := topIDs(all, 0); len(got) != 0 {
+		t.Errorf("n=0 gave %v", got)
+	}
+}
+
+func TestInt8CosineMatchesAPlainCosineAtEveryLength(t *testing.T) {
+	for n := 1; n <= 13; n++ {
+		q := make([]float32, n)
+		v := make([]byte, n)
+		var dot, qq, vv float64
+		for j := range n {
+			q[j] = float32(j%5) - 1.5
+			x := int8((j*53)%255 - 127)
+			v[j] = byte(x)
+			dot += float64(q[j]) * float64(x)
+			qq += float64(q[j]) * float64(q[j])
+			vv += float64(x) * float64(x)
+		}
+		want := 0.0
+		if vv != 0 {
+			want = dot / (math.Sqrt(qq) * math.Sqrt(vv))
+		}
+		if got := int8Cosine(q, math.Sqrt(qq), v); math.Abs(got-want) > 1e-6 {
+			t.Errorf("n=%d: cosine %v, want %v", n, got, want)
+		}
 	}
 }

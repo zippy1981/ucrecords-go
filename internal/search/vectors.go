@@ -39,15 +39,17 @@ func runForModel(db *sql.DB, model string) (run vectorRun, ok bool, err error) {
 	return run, true, nil
 }
 
-// allowedChunks returns the ids of the run's chunks that pass the filters.
-func allowedChunks(db *sql.DB, run vectorRun, f Filters) (map[int64]struct{}, error) {
+// allowedChunks returns the ids of the chunks that pass the filters, in every chunk set. The
+// blocks of a run hold only its own set's chunks, so the other sets' ids never match; leaving the
+// set out lets SQLite start from the matching documents and read the chunk ids from the
+// chunks_document index without reading a chunk row (0.04 s for one town, against 0.2 s).
+func allowedChunks(db *sql.DB, f Filters) (map[int64]struct{}, error) {
 	where, params := f.clause()
-	args := append([]any{run.id}, params...)
 	rows, err := db.Query(
-		`SELECT c.id FROM chunks c
-		 JOIN document_info d ON d.id = c.document_id
-		 WHERE c.chunk_set_id = (SELECT chunk_set_id FROM embedding_runs WHERE id = ?) AND `+where,
-		args...)
+		`SELECT c.id FROM document_info d
+		 CROSS JOIN chunks c ON c.document_id = d.id
+		 WHERE `+where,
+		params...)
 	if err != nil {
 		return nil, fmt.Errorf("vector search filters: %w", err)
 	}
@@ -70,8 +72,10 @@ func blockScores(db *sql.DB, run vectorRun, query []float64, allowed map[int64]s
 		return nil, fmt.Errorf("query has %d dimensions, stored vectors have %d", len(query), run.dims)
 	}
 	var qnorm float64
-	for _, x := range query {
+	q32 := make([]float32, len(query))
+	for j, x := range query {
 		qnorm += x * x
+		q32[j] = float32(x)
 	}
 	qnorm = math.Sqrt(qnorm)
 
@@ -83,10 +87,10 @@ func blockScores(db *sql.DB, run vectorRun, query []float64, allowed map[int64]s
 	}
 	defer rows.Close()
 
-	var out []scored
+	out := make([]scored, 0, 1024)
 	for rows.Next() {
 		var blockNo, count int64
-		var ids, values []byte
+		var ids, values sql.RawBytes // valid until the next row; read in place, not copied
 		if err := rows.Scan(&blockNo, &count, &ids, &values); err != nil {
 			return nil, err
 		}
@@ -101,7 +105,7 @@ func blockScores(db *sql.DB, run vectorRun, query []float64, allowed map[int64]s
 					continue
 				}
 			}
-			out = append(out, scored{id, int8Cosine(query, qnorm, values[i*run.dims:(i+1)*run.dims])})
+			out = append(out, scored{id, int8Cosine(q32, qnorm, values[i*run.dims:(i+1)*run.dims])})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -111,35 +115,88 @@ func blockScores(db *sql.DB, run vectorRun, query []float64, allowed map[int64]s
 }
 
 // int8Cosine is the cosine similarity of the query (whose norm is qnorm) and one stored vector.
-// A zero vector scores 0.
-func int8Cosine(query []float64, qnorm float64, v []byte) float64 {
-	var dot float64
-	var vv int64
-	for j, b := range v {
-		x := int64(int8(b))
-		dot += query[j] * float64(x)
-		vv += x * x
+// A zero vector scores 0. The query is float32: the stored values carry 8 bits, so float32 sums
+// lose nothing that matters to the ranking. Four running sums let the CPU overlap the additions.
+func int8Cosine(query []float32, qnorm float64, v []byte) float64 {
+	v = v[:len(query)]
+	var d0, d1, d2, d3 float32
+	var n0, n1, n2, n3 int32
+	j := 0
+	for ; j+4 <= len(v); j += 4 {
+		x0, x1, x2, x3 := int32(int8(v[j])), int32(int8(v[j+1])), int32(int8(v[j+2])), int32(int8(v[j+3]))
+		d0 += query[j] * float32(x0)
+		d1 += query[j+1] * float32(x1)
+		d2 += query[j+2] * float32(x2)
+		d3 += query[j+3] * float32(x3)
+		n0 += x0 * x0
+		n1 += x1 * x1
+		n2 += x2 * x2
+		n3 += x3 * x3
 	}
+	for ; j < len(v); j++ {
+		x := int32(int8(v[j]))
+		d0 += query[j] * float32(x)
+		n0 += x * x
+	}
+	vv := int64(n0) + int64(n1) + int64(n2) + int64(n3)
 	if qnorm == 0 || vv == 0 {
 		return 0
 	}
-	return dot / (qnorm * math.Sqrt(float64(vv)))
+	return float64(d0+d1+d2+d3) / (qnorm * math.Sqrt(float64(vv)))
 }
 
-// topIDs returns the ids of the best n scores, best first. Ties go to the larger id, as the
+// better reports whether a ranks before b: the higher score, and on a tie the larger id, as the
 // Python tuple sort did.
-func topIDs(all []scored, n int) []int64 {
-	sort.Slice(all, func(i, j int) bool {
-		if all[i].score != all[j].score {
-			return all[i].score > all[j].score
-		}
-		return all[i].id > all[j].id
-	})
-	if len(all) > n {
-		all = all[:n]
+func better(a, b scored) bool {
+	if a.score != b.score {
+		return a.score > b.score
 	}
-	ids := make([]int64, len(all))
-	for i, s := range all {
+	return a.id > b.id
+}
+
+// topIDs returns the ids of the best n scores, best first. It keeps the best n seen so far in a
+// heap whose root is the worst of them, so it never sorts the whole list.
+func topIDs(all []scored, n int) []int64 {
+	if n <= 0 {
+		return []int64{}
+	}
+	h := make([]scored, 0, min(n, len(all)))
+	down := func(i int) {
+		for {
+			worst, l, r := i, 2*i+1, 2*i+2
+			if l < len(h) && better(h[worst], h[l]) {
+				worst = l
+			}
+			if r < len(h) && better(h[worst], h[r]) {
+				worst = r
+			}
+			if worst == i {
+				return
+			}
+			h[i], h[worst] = h[worst], h[i]
+			i = worst
+		}
+	}
+	for _, s := range all {
+		switch {
+		case len(h) < n:
+			h = append(h, s)
+			for i := len(h) - 1; i > 0; {
+				p := (i - 1) / 2
+				if !better(h[p], h[i]) {
+					break
+				}
+				h[i], h[p] = h[p], h[i]
+				i = p
+			}
+		case better(s, h[0]):
+			h[0] = s
+			down(0)
+		}
+	}
+	sort.Slice(h, func(i, j int) bool { return better(h[i], h[j]) })
+	ids := make([]int64, len(h))
+	for i, s := range h {
 		ids[i] = s.id
 	}
 	return ids

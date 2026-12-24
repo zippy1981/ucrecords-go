@@ -236,7 +236,7 @@ func vectorRanking(db *sql.DB, query []float64, model string, f Filters) ([]int6
 	}
 	var allowed map[int64]struct{}
 	if f.Active() {
-		if allowed, err = allowedChunks(db, run, f); err != nil {
+		if allowed, err = allowedChunks(db, f); err != nil {
 			return nil, err
 		}
 	}
