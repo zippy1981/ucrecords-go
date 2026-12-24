@@ -153,6 +153,53 @@ func RenameModel(t testing.TB, path, model string, dims int) {
 	}
 }
 
+// AddDocuments adds n documents that each match "library" on three pages and in three chunks, with
+// a vector for each chunk close to {0, 0, 1}. Searches return one passage of each.
+func AddDocuments(t testing.TB, path string, n int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.Begin() // one transaction: a commit for each row is slow
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(stmt string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(stmt, args...); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	var ids []int64
+	var vecs [][]float32
+	for doc := 1000; doc < 1000+n; doc++ {
+		sha := fmt.Sprintf("%064d", doc)
+		exec(`INSERT INTO documents (id, sha256, ext, bytes, government_id, body, kind_id, meeting_date, title,
+			source_url, fetched_at, page_count, text_source_id, parent_kind_id)
+			VALUES (?, ?, 'pdf', 1, 1, 'Library Board', 2, '2026-01-05', 'Minutes', ?, '2026-01-06T00:00:00Z', 3, 1, -1)`,
+			doc, sha, fmt.Sprintf("https://example.org/library-%d.pdf", doc))
+		for part := 0; part < 3; part++ {
+			id := int64(doc*10 + part)
+			text := fmt.Sprintf("The library board met, part %d.", part)
+			exec(`INSERT INTO pages (id, document_id, page_no, page_text, text_source_id) VALUES (?, ?, ?, ?, 1)`,
+				id, doc, part+1, text)
+			exec(`INSERT INTO chunks (id, chunk_set_id, chunk_key, document_id, chunk_no, page_start, page_end,
+				char_start, char_end, chunk_text) VALUES (?, 1, ?, ?, ?, ?, ?, 0, ?, ?)`,
+				id, fmt.Sprintf("%s:%04d", sha, part), doc, part, part+1, part+1, len(text), text)
+			ids = append(ids, id)
+			vecs = append(vecs, []float32{0, float32(part) / 100, 1})
+		}
+	}
+	exec(`INSERT INTO pages_fts (pages_fts) VALUES ('rebuild')`)
+	exec(`INSERT INTO chunks_fts (chunks_fts) VALUES ('rebuild')`)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	AddBlock(t, db, 1, 1, ids, vecs)
+}
+
 // New creates a database file in a temporary folder and returns its path.
 //
 // It holds two governments, two meetings, three documents, their pages and chunks, the

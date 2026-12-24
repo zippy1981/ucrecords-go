@@ -25,7 +25,7 @@ const (
 
 const (
 	rrfK       = 60 // reciprocal rank fusion constant
-	candidates = 50 // how many ranked candidates each mode contributes before fusion
+	candidates = 50 // the fewest ranked candidates each mode contributes before fusion
 )
 
 // Passage is one ranked chunk with its document's provenance.
@@ -92,6 +92,11 @@ func WholeDocumentFromEnv(getenv func(string) string) bool {
 	return true
 }
 
+// depth is how many ranked candidates each mode contributes. Only one passage of a document is
+// returned, so a list needs several candidates for each passage: on the published database, two for
+// each did not always fill a limit of 100, and four did.
+func (o Options) depth() int { return max(candidates, 4*o.Limit) }
+
 // wordPattern matches the runs of letters, digits and underscores that count as words.
 // Python's \w is Unicode-aware, so letters and digits are spelled out here.
 var wordPattern = regexp.MustCompile(`[\p{L}\p{N}_]+`)
@@ -137,7 +142,7 @@ func Passages(db *sql.DB, query string, opts Options) ([]Passage, error) {
 		return nil, err
 	}
 	if mode == ModeKeyword || mode == ModeHybrid {
-		ids, err := keywordRanking(db, query, opts.Filters, setID, hasSet)
+		ids, err := keywordRanking(db, query, opts.Filters, setID, hasSet, opts.depth())
 		if err != nil {
 			return nil, err
 		}
@@ -145,7 +150,7 @@ func Passages(db *sql.DB, query string, opts Options) ([]Passage, error) {
 		order = append(order, ModeKeyword)
 	}
 	if mode == ModeVector || mode == ModeHybrid {
-		ids, err := vectorRanking(db, opts.QueryVec, opts.Model, opts.Filters)
+		ids, err := vectorRanking(db, opts.QueryVec, opts.Model, opts.Filters, opts.depth())
 		if err != nil {
 			return nil, err
 		}
@@ -203,7 +208,7 @@ func chunkSetFor(db *sql.DB, model string) (id int64, ok bool, err error) {
 	return id, true, nil
 }
 
-func keywordRanking(db *sql.DB, query string, f Filters, setID int64, hasSet bool) ([]int64, error) {
+func keywordRanking(db *sql.DB, query string, f Filters, setID int64, hasSet bool, depth int) ([]int64, error) {
 	where, params := f.clause()
 	args := append([]any{FTSQuery(query)}, params...)
 	setClause := ""
@@ -211,7 +216,7 @@ func keywordRanking(db *sql.DB, query string, f Filters, setID int64, hasSet boo
 		setClause = " AND c.chunk_set_id = ?"
 		args = append(args, setID)
 	}
-	args = append(args, candidates)
+	args = append(args, depth)
 	rows, err := db.Query(
 		`SELECT c.id FROM chunks_fts
 		 JOIN chunks c ON c.id = chunks_fts.rowid
@@ -229,7 +234,7 @@ func keywordRanking(db *sql.DB, query string, f Filters, setID int64, hasSet boo
 
 // vectorRanking ranks the model's stored vectors by cosine similarity with the query and returns
 // the best candidates. With filters, only the chunks that pass them are scored.
-func vectorRanking(db *sql.DB, query []float64, model string, f Filters) ([]int64, error) {
+func vectorRanking(db *sql.DB, query []float64, model string, f Filters, depth int) ([]int64, error) {
 	run, ok, err := runForModel(db, model)
 	if err != nil || !ok {
 		return nil, err
@@ -244,7 +249,7 @@ func vectorRanking(db *sql.DB, query []float64, model string, f Filters) ([]int6
 	if err != nil {
 		return nil, err
 	}
-	return topIDs(all, candidates), nil
+	return topIDs(all, depth), nil
 }
 
 // fuse combines rankings with reciprocal rank fusion. It returns each chunk's fused score, the
@@ -294,7 +299,7 @@ func loadPassage(db *sql.DB, chunkID int64) (*Passage, error) {
 func pagePassages(db *sql.DB, query string, opts Options) ([]Passage, error) {
 	where, params := opts.Filters.clause()
 	args := append([]any{FTSQuery(query)}, params...)
-	args = append(args, candidates)
+	args = append(args, opts.depth())
 	rows, err := db.Query(
 		`SELECT p.id FROM pages_fts
 		 JOIN pages p ON p.id = pages_fts.rowid

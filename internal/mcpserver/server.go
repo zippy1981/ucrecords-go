@@ -373,6 +373,9 @@ func (s *service) modelProblem(ctx context.Context, model string) string {
 	return reason
 }
 
+// maxPassages is the most passages one search returns. The website lists up to this many.
+const maxPassages = 100
+
 // SearchInput is the input of search_passages.
 type SearchInput struct {
 	Question   string   `json:"question" jsonschema:"the question or the words to find"`
@@ -381,7 +384,7 @@ type SearchInput struct {
 	Kinds      []string `json:"kinds,omitempty" jsonschema:"only these document kinds"`
 	Since      *string  `json:"since,omitempty" jsonschema:"meeting date on or after, YYYY-MM-DD"`
 	Until      *string  `json:"until,omitempty" jsonschema:"meeting date on or before, YYYY-MM-DD"`
-	Limit      int      `json:"limit,omitempty" jsonschema:"passages to return, 1 to 25 (default 5)"`
+	Limit      int      `json:"limit,omitempty" jsonschema:"passages to return, 1 to 100 (default 5)"`
 }
 
 // Passage is one search result, with the same field names as the Python server.
@@ -442,7 +445,7 @@ func (s *service) searchPassages(ctx context.Context, _ *mcp.CallToolRequest, in
 	if limit == 0 {
 		limit = 5
 	}
-	limit = max(1, min(limit, 25))
+	limit = max(1, min(limit, maxPassages))
 
 	db, release, err := s.open()
 	if err != nil {
