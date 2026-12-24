@@ -184,3 +184,72 @@ var fixture = []string{
 
 	`INSERT INTO chunks_fts (chunks_fts) VALUES ('rebuild')`,
 }
+
+// Vec0Slot is one slot of a sqlite-vec block: a chunk id and its vector, or an unused slot (a
+// deleted vector), which keeps its bytes but has its validity bit clear.
+type Vec0Slot struct {
+	ChunkID int64
+	Vector  []float32
+	Unused  bool
+}
+
+// AddVec0 writes the storage tables sqlite-vec v<major>.<minor> keeps for chunk_vectors_<runID>, the
+// way builddb's sqlite-vec index stores them (see internal/search/vec0.go): blocks of blockSize
+// slots, a validity bitmap (least significant bit first), each slot's chunk id as a little-endian
+// int64, and the vectors as little-endian float32. Slots past the last one are unused, with chunk
+// id 0 and a zero vector. The vec0 virtual table itself is not created: ucr reads only these.
+func AddVec0(t testing.TB, path string, runID int64, major, minor, blockSize int, slots []Vec0Slot) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	name := fmt.Sprintf("chunk_vectors_%d", runID)
+	dims := len(slots[0].Vector)
+	stmts := []string{
+		`CREATE TABLE "` + name + `_info" (key text primary key, value any)`,
+		`CREATE TABLE "` + name + `_chunks"(chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,size INTEGER NOT NULL,validity BLOB NOT NULL,rowids BLOB NOT NULL)`,
+		`CREATE TABLE "` + name + `_rowids"(rowid INTEGER PRIMARY KEY AUTOINCREMENT,id,chunk_id INTEGER,chunk_offset INTEGER)`,
+		`CREATE TABLE "` + name + `_vector_chunks00"(rowid PRIMARY KEY,vectors BLOB NOT NULL)`,
+		fmt.Sprintf(`INSERT INTO "`+name+`_info" VALUES ('CREATE_VERSION', 'v%d.%d.0'),
+			('CREATE_VERSION_MAJOR', %d), ('CREATE_VERSION_MINOR', %d), ('CREATE_VERSION_PATCH', 0)`,
+			major, minor, major, minor),
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			t.Fatalf("add vec0: %v", err)
+		}
+	}
+	for block := 0; block*blockSize < len(slots); block++ {
+		validity := make([]byte, (blockSize+7)/8)
+		rowids := make([]byte, blockSize*8)
+		vectors := make([]byte, blockSize*dims*4)
+		for i := 0; i < blockSize; i++ {
+			n := block*blockSize + i
+			if n >= len(slots) {
+				break
+			}
+			s := slots[n]
+			if !s.Unused {
+				validity[i/8] |= 1 << (i % 8)
+			}
+			binary.LittleEndian.PutUint64(rowids[i*8:], uint64(s.ChunkID))
+			copy(vectors[i*dims*4:], blob(s.Vector))
+			if !s.Unused {
+				if _, err := db.Exec(`INSERT INTO "`+name+`_rowids" (rowid, chunk_id, chunk_offset) VALUES (?, ?, ?)`,
+					s.ChunkID, block+1, i); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if _, err := db.Exec(`INSERT INTO "`+name+`_chunks" (chunk_id, size, validity, rowids) VALUES (?, ?, ?, ?)`,
+			block+1, blockSize, validity, rowids); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO "`+name+`_vector_chunks00" (rowid, vectors) VALUES (?, ?)`,
+			block+1, vectors); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

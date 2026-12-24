@@ -229,10 +229,92 @@ func keywordRanking(db *sql.DB, query string, f Filters, setID int64, hasSet boo
 	return scanIDs(rows)
 }
 
-// vectorRanking scores every stored vector for the model by cosine similarity with the query.
-// The Python module uses sqlite-vec when it is loaded; this port always scans, which gives the
-// same ranking and needs no extension.
+// scored is a chunk and its cosine similarity with the query.
+type scored struct {
+	id    int64
+	score float64
+}
+
+// vectorRanking scores every stored vector for the model by cosine similarity with the query, and
+// returns the best candidates. It reads the run's sqlite-vec storage when the build has it in a
+// layout ucr knows (see vec0.go), and chunk_embeddings otherwise. Both give the same ranking.
 func vectorRanking(db *sql.DB, query []float64, model string, f Filters) ([]int64, error) {
+	all, err := vectorScores(db, query, model, f)
+	if err != nil {
+		return nil, err
+	}
+	return topIDs(all), nil
+}
+
+// topIDs sorts the scores best first and returns the ids of the best candidates.
+func topIDs(all []scored) []int64 {
+	sort.SliceStable(all, func(i, j int) bool {
+		if all[i].score != all[j].score {
+			return all[i].score > all[j].score
+		}
+		return all[i].id > all[j].id // ties: larger id first, as the Python tuple sort does
+	})
+	if len(all) > candidates {
+		all = all[:candidates]
+	}
+	ids := make([]int64, len(all))
+	for i, s := range all {
+		ids[i] = s.id
+	}
+	return ids
+}
+
+// vectorSource says where vectorScores reads the model's vectors: "vec0" (the run's sqlite-vec
+// storage) or "chunk_embeddings", and for vec0 the run's id and dimensions. A model with more than
+// one run is read from chunk_embeddings, which scans every run of the model.
+func vectorSource(db *sql.DB, model string) (source string, runID, dims int64, err error) {
+	rows, err := db.Query(`SELECT id, dimensions FROM embedding_runs WHERE model = ?`, model)
+	if err != nil {
+		return "", 0, 0, fmt.Errorf("vector search: %w", err)
+	}
+	runs := 0
+	for rows.Next() {
+		if err := rows.Scan(&runID, &dims); err != nil {
+			rows.Close()
+			return "", 0, 0, err
+		}
+		runs++
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return "", 0, 0, err
+	}
+	if runs != 1 {
+		return "chunk_embeddings", 0, 0, nil
+	}
+	ok, err := vec0Usable(db, runID)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	if !ok {
+		return "chunk_embeddings", 0, 0, nil
+	}
+	return "vec0", runID, dims, nil
+}
+
+func vectorScores(db *sql.DB, query []float64, model string, f Filters) ([]scored, error) {
+	source, runID, dims, err := vectorSource(db, model)
+	if err != nil {
+		return nil, err
+	}
+	// A filtered search reads only the matching documents' rows of chunk_embeddings, through its
+	// indexes, which is faster than reading every block of the sqlite-vec storage.
+	if source != "vec0" || f.Active() {
+		return embeddingScores(db, query, model, f)
+	}
+	if int(dims) != len(query) {
+		return nil, fmt.Errorf("query has %d dimensions, stored vectors have %d", len(query), dims)
+	}
+	return vec0Scores(db, runID, query)
+}
+
+// embeddingScores scans chunk_embeddings, one row per chunk.
+func embeddingScores(db *sql.DB, query []float64, model string, f Filters) ([]scored, error) {
 	where, params := f.clause()
 	args := append([]any{model}, params...)
 	rows, err := db.Query(
@@ -246,10 +328,6 @@ func vectorRanking(db *sql.DB, query []float64, model string, f Filters) ([]int6
 	}
 	defer rows.Close()
 
-	type scored struct {
-		id    int64
-		score float64
-	}
 	var all []scored
 	for rows.Next() {
 		var id int64
@@ -266,23 +344,7 @@ func vectorRanking(db *sql.DB, query []float64, model string, f Filters) ([]int6
 		}
 		all = append(all, scored{id, cosine(query, vec)})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	sort.SliceStable(all, func(i, j int) bool {
-		if all[i].score != all[j].score {
-			return all[i].score > all[j].score
-		}
-		return all[i].id > all[j].id // ties: larger id first, as the Python tuple sort does
-	})
-	if len(all) > candidates {
-		all = all[:candidates]
-	}
-	ids := make([]int64, len(all))
-	for i, s := range all {
-		ids[i] = s.id
-	}
-	return ids, nil
+	return all, rows.Err()
 }
 
 // fuse combines rankings with reciprocal rank fusion. It returns each chunk's fused score, the
