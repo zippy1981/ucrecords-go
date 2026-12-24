@@ -76,6 +76,7 @@ ucr ask "bike lane" -m hybrid -f table
 | `ucr report meetings` | Agendas and minutes, one row each, with meeting date, posted date, lead time, meeting type and meeting id. `--summary`, `--missing`, `--since`, `--until`, `--format table\|csv\|json\|markdown`, `-o FILE`. |
 | `ucr governments` | The governments in the database, with type, platform, status and index page. `--working`, `--json`. |
 | `ucr update` | Download the published database over the current one (see above). |
+| `ucr model` | Download the embedding helper's model file, for vector and hybrid search without Ollama. |
 | `ucr mcp` | Serve the database to an MCP client over stdio (see [MCP](#mcp-ai-assistants)). |
 | `ucr rpc` | Answer JSON-RPC 2.0 requests, one per line, on stdin and stdout, for a web app or script (see [ucr rpc](#ucr-rpc)). Never downloads. |
 | `ucr version` | The build version. |
@@ -98,6 +99,8 @@ Each `ask` result shows the government, body, date, page range, a score, the sou
 The defaults match the pinned values in the Python project's `config.toml`. If that file changes, pass the new values.
 
 A question is embedded by the `ucr-embed` helper when it is installed with its model file, and by the Ollama server otherwise. A server you name with `--ollama-url` or `UCR_OLLAMA_URL` is always the one used. When neither can embed, a search with no mode asked for falls back to keyword search and says why. `ucr` starts the helper for one question and sends the text over its stdin, so the question is never on a command line. See `internal/embed/helper.go` for the protocol.
+
+`ucr model` downloads the helper's model file (262 MB) once, from Ollama's registry, and keeps it only if its SHA-256 is the one built into `ucr`. `ucr mcp` does the same in the background the first time a search needs it: the helper is installed, no Ollama server has the model, and the database has vectors. Until the file is there, a search uses keywords and its notice says how far the download is. `ucr mcp --no-fetch` turns that off, and `ucr ask` and `ucr rpc` never download the model.
 
 With whole-document search on (the default), keyword search ranks every page's full text, so a document is found wherever its words are, even when it has no chunks. The passage is the document's best page, cited with its page and its character span in the document text. With it off, keyword search ranks the chunks of one chunk set, as before. Vector and hybrid search always rank chunks, because the vectors belong to chunks. `ucr rpc` and `ucr mcp` read the same environment setting, so a website sets it once for every search.
 

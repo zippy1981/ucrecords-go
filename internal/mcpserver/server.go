@@ -41,8 +41,11 @@ type Config struct {
 	Admin      bool
 	// FetchURL is the published database. The server fetches it when the database is missing or in
 	// an older schema, and update_database fetches it again. Empty turns fetching off.
-	FetchURL  string
-	UserAgent string
+	FetchURL string
+	// ModelSource is the ucr-embed helper's model file. The server fetches it when a search needs it.
+	// An empty URL turns that off.
+	ModelSource embed.ModelSource
+	UserAgent   string
 	// WholeDocument makes keyword search rank whole pages (search.Options.WholeDocument).
 	WholeDocument bool
 }
@@ -61,6 +64,9 @@ type service struct {
 
 	// fetch tracks the background download of the published database.
 	fetch fetchState
+
+	// modelFetch tracks the background download of the helper's model file.
+	modelFetch modelFetch
 
 	// dbLock keeps a download from swapping the database file while a call has it open. Calls hold
 	// the read side from open until release; the download holds the write side for the swap only.
@@ -447,6 +453,9 @@ func (s *service) searchPassages(ctx context.Context, _ *mcp.CallToolRequest, in
 	model := s.cfg.Model
 	if mode != search.ModeKeyword {
 		if problem := s.modelProblem(ctx, model); problem != "" {
+			if state := s.fetchModel(db, model); state != "" {
+				problem = state
+			}
 			switch {
 			case explicit:
 				return nil, res, fmt.Errorf("no embedding model found: %s", problem)

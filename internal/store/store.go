@@ -49,6 +49,15 @@ func HasEmbeddingRun(db *sql.DB, model string) bool {
 	return err == nil && n > 0
 }
 
+// HasVectors reports whether the database holds at least one vector made with model. A database can
+// list a run and leave its vectors out, as a smaller published copy does.
+func HasVectors(db *sql.DB, model string) bool {
+	var found bool
+	err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM chunk_vector_blocks WHERE embedding_run_id IN
+		(SELECT id FROM embedding_runs WHERE model = ?))`, model).Scan(&found)
+	return err == nil && found
+}
+
 // RequireTable returns an error unless the named table or view exists.
 func RequireTable(db *sql.DB, name string) error {
 	var count int

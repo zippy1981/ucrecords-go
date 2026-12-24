@@ -23,7 +23,7 @@ func runMCP(args []string, stderr io.Writer) int {
 	model := flags.String("model", envOr("UCR_MODEL", defaultModel), "embedding model name")
 	smallModel := flags.String("small-model", envOr("UCR_SMALL_MODEL", defaultSmallModel),
 		"the small embedding model, used when the default model is not available and the database has its run")
-	noFetch := flags.Bool("no-fetch", false, "never download the database: not when it is missing, and not for update_database")
+	noFetch := flags.Bool("no-fetch", false, "never download: not the database, when it is missing or for update_database, and not the helper's model file")
 	admin := flags.Bool("admin", false, "also offer minutes_status and get_document")
 	if _, err := parseArgs(flags, args); err != nil {
 		return flagFailed(err)
@@ -38,6 +38,7 @@ func runMCP(args []string, stderr io.Writer) int {
 		SmallModel:    *smallModel,
 		Admin:         *admin,
 		FetchURL:      fetchURL(*noFetch),
+		ModelSource:   modelSource(*noFetch),
 		UserAgent:     userAgent(),
 		WholeDocument: search.WholeDocumentFromEnv(os.Getenv),
 	})

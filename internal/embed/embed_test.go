@@ -139,7 +139,7 @@ func TestMissingModelFileIsNamed(t *testing.T) {
 	c := embedtest.Helper(t, embedtest.OK)
 	c.ModelFile = filepath.Join(t.TempDir(), "absent.gguf")
 	reason := c.ModelReason(context.Background(), embed.HelperModel)
-	if !strings.Contains(reason, c.ModelFile) || !strings.Contains(reason, "no Ollama server") {
+	if !strings.Contains(reason, c.ModelFile) || !strings.Contains(reason, "`ucr model`") || !strings.Contains(reason, "no Ollama server") {
 		t.Errorf("reason = %q", reason)
 	}
 }
