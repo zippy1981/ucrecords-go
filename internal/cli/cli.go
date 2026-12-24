@@ -1,6 +1,6 @@
 // Package cli implements the `ucr` command line. Every command here only reads: it opens the
-// published database read-only and asks a local Ollama server to embed a question. None of them
-// write to the database or to the data folder.
+// published database read-only and embeds a question with the ucr-embed helper or a local Ollama
+// server. None of them write to the database or to the data folder.
 package cli
 
 import (
@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/zippy1981/ucrecords-go/internal/jsonout"
-	"github.com/zippy1981/ucrecords-go/internal/ollama"
 	"github.com/zippy1981/ucrecords-go/internal/report"
 	"github.com/zippy1981/ucrecords-go/internal/search"
 	"github.com/zippy1981/ucrecords-go/internal/store"
@@ -89,8 +88,13 @@ Usage:
 
 Environment (flags override these):
   UCR_DB          database file. Default: %s
-  UCR_OLLAMA_URL  Ollama server for vector search (default http://127.0.0.1:11434)
+  UCR_OLLAMA_URL  Ollama server for vector search (default http://127.0.0.1:11434). A server
+                  named here or with --ollama-url is used even when the ucr-embed helper is there.
   UCR_MODEL       embedding model                 (default nomic-embed-text:v1.5)
+  UCR_EMBED_HELPER  the ucr-embed helper, which embeds a question without Ollama; "off" for none.
+                  Default: beside ucr
+  UCR_EMBED_MODEL   the helper's model file. Default, under the home folder:
+                  .ucrecords/models/nomic-embed-text-v1.5.f16.gguf
 
 Exit codes: 0 success, 1 runtime error, 2 usage error.
 `
@@ -292,13 +296,14 @@ func runPassages(name string, args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 
+	embedder := embedConfig(fs, o.ollamaURL)
 	if !modeGiven && o.mode != search.ModeKeyword {
 		// No mode was asked for: use hybrid when an embedding model is there, else keyword. With no
 		// model named, the small run is the fallback when the database has it and its model answers.
 		modelGiven := flagSet(fs, "model") || os.Getenv("UCR_MODEL") != ""
-		if reason := ollama.ModelReason(context.Background(), o.ollamaURL, o.model); reason != "" {
+		if reason := embedder.ModelReason(context.Background(), o.model); reason != "" {
 			if !modelGiven && store.HasEmbeddingRun(db, o.smallModel) &&
-				ollama.ModelReason(context.Background(), o.ollamaURL, o.smallModel) == "" {
+				embedder.ModelReason(context.Background(), o.smallModel) == "" {
 				fmt.Fprintf(stderr, "default model not available (%s); using the small run %s\n", reason, o.smallModel)
 				o.model = o.smallModel
 			} else {
@@ -325,12 +330,17 @@ func runPassages(name string, args []string, stdout, stderr io.Writer) int {
 		WholeDocument: o.wholeDocument,
 	}
 	if o.mode != search.ModeKeyword {
-		client := ollama.New(o.ollamaURL, o.model)
-		vec, err := client.EmbedQuery(context.Background(), query)
-		if err != nil {
+		vec, err := embedder.Query(context.Background(), o.model, query)
+		switch {
+		case err == nil:
+			opts.QueryVec = vec
+		case modeGiven:
 			return fail(stderr, err)
+		default:
+			// Hybrid was the default, not a request: keyword results are better than none.
+			fmt.Fprintf(stderr, "could not embed the question: %v; reverting to keyword search\n", err)
+			opts.Mode = search.ModeKeyword
 		}
-		opts.QueryVec = vec
 	}
 
 	hits, err := search.Passages(db, query, opts)

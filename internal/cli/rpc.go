@@ -29,7 +29,7 @@ func runRPC(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	cfg := mcpserver.Config{
 		Version:       Version,
 		DBPath:        *dbPath,
-		OllamaURL:     *ollamaURL,
+		Embed:         embedConfig(flags, *ollamaURL),
 		Model:         *model,
 		ModelGiven:    flagSet(flags, "model") || os.Getenv("UCR_MODEL") != "",
 		SmallModel:    *smallModel,

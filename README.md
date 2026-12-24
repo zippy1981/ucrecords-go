@@ -91,9 +91,13 @@ Each `ask` result shows the government, body, date, page range, a score, the sou
 | Database | `--db` | `UCR_DB` | `$HOME/.ucrecords/data/ucrecords.sqlite` (Windows: `%USERPROFILE%\.ucrecords\data\ucrecords.sqlite`) |
 | Ollama server | `--ollama-url` | `UCR_OLLAMA_URL` | `http://127.0.0.1:11434` |
 | Embedding model | `--model` | `UCR_MODEL` | `nomic-embed-text:v1.5` |
+| Embedding helper | (none) | `UCR_EMBED_HELPER` | `ucr-embed` beside `ucr`, when it is there; `off` turns it off |
+| Helper's model file | (none) | `UCR_EMBED_MODEL` | `$HOME/.ucrecords/models/nomic-embed-text-v1.5.f16.gguf` |
 | Whole-document keyword search | `--whole-document` (`search`, `ask`) | `UCR_SEARCH_WHOLE_DOCUMENT` | on; `0`, `false`, `no` or `off` turns it off |
 
 The defaults match the pinned values in the Python project's `config.toml`. If that file changes, pass the new values.
+
+A question is embedded by the `ucr-embed` helper when it is installed with its model file, and by the Ollama server otherwise. A server you name with `--ollama-url` or `UCR_OLLAMA_URL` is always the one used. When neither can embed, a search with no mode asked for falls back to keyword search and says why. `ucr` starts the helper for one question and sends the text over its stdin, so the question is never on a command line. See `internal/embed/helper.go` for the protocol.
 
 With whole-document search on (the default), keyword search ranks every page's full text, so a document is found wherever its words are, even when it has no chunks. The passage is the document's best page, cited with its page and its character span in the document text. With it off, keyword search ranks the chunks of one chunk set, as before. Vector and hybrid search always rank chunks, because the vectors belong to chunks. `ucr rpc` and `ucr mcp` read the same environment setting, so a website sets it once for every search.
 

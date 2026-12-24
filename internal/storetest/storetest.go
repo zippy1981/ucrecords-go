@@ -109,6 +109,50 @@ func AddBlock(t testing.TB, db *sql.DB, runID, blockNo int64, ids []int64, vecs 
 	}
 }
 
+// RenameModel gives the fixture's embedding run (Model) another model name and dims dimensions. Each
+// vector keeps its first numbers and is padded with zeros (the scales are unchanged), so every cosine
+// stays the same.
+func RenameModel(t testing.TB, path, model string, dims int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`UPDATE embedding_runs SET model = ?, dimensions = ? WHERE id = 1`, model, dims); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query(`SELECT id, vectors, embeddings FROM chunk_vector_blocks WHERE embedding_run_id = 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	padded := map[int64][]byte{}
+	for rows.Next() {
+		var id, count int64
+		var raw []byte
+		if err := rows.Scan(&id, &count, &raw); err != nil {
+			t.Fatal(err)
+		}
+		old := len(raw) / int(count)
+		out := make([]byte, 0, int(count)*dims)
+		for i := range int(count) {
+			out = append(out, raw[i*old:(i+1)*old]...)
+			out = append(out, make([]byte, dims-old)...)
+		}
+		padded[id] = out
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for id, raw := range padded {
+		if _, err := db.Exec(`UPDATE chunk_vector_blocks SET embeddings = ? WHERE id = ?`, raw, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // New creates a database file in a temporary folder and returns its path.
 //
 // It holds two governments, two meetings, three documents, their pages and chunks, the
