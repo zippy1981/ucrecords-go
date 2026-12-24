@@ -4,7 +4,7 @@
   "display_name": "Union County public records",
   "version": "@VERSION@",
   "description": "Search the public records of Union County, NJ and its municipalities, with citations back to the source page.",
-  "long_description": "Read-only search over the published ucrecords database: cited passages (keyword, or hybrid with a local Ollama model, falling back to keyword), meeting date reports, and the government registry. It never changes the database and never downloads one. Run `ucr update` in a terminal to get the database.",
+  "long_description": "Read-only search over the published ucrecords database: cited passages (keyword, or hybrid with an embedding model that runs on this computer), meeting date reports, and the government registry. It downloads the published database when there is none. When that database has vectors, it also downloads the embedding model (262 MB) the first time a search needs it. Questions are embedded on this computer.",
   "author": {
     "name": "zippy1981",
     "url": "https://github.com/zippy1981"

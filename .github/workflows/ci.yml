@@ -4,8 +4,8 @@ name: ci
 # every check that applies to the change passed:
 #   changes  always runs and says which parts of the tree changed (Go code, the helper, Markdown);
 #   lint, test, build  run when Go code, the module files, the Makefile or this workflow changed;
-#   helper  builds ucr-embed (C++) and checks its vectors, when helper/, internal/embed or this
-#     workflow changed. It is the only job that needs a C++ compiler;
+#   helper  builds ucr-embed (C++), checks its vectors and packs it, when helper/, internal/embed,
+#     packaging/ or this workflow changed. It is the only job that needs a C++ compiler;
 #   markdown  runs when a Markdown file, the Markdown config or this workflow changed.
 # A check that does not apply is skipped, and the aggregator "ci" accepts a skip for it. A check that
 # applies must succeed. A cancelled or failed job fails "ci", with one exception: when the repository
@@ -57,7 +57,7 @@ jobs:
             changed=$(git ls-files)
           fi
           code_re='(\.go$|^go\.mod$|^go\.sum$|^Makefile$|^internal/|^\.github/workflows/ci\.yml$)'
-          helper_re='(^helper/|^internal/embed/|^\.github/workflows/ci\.yml$)'
+          helper_re='(^helper/|^internal/embed/|^packaging/|^\.github/workflows/ci\.yml$)'
           md_re='(\.md$|^\.markdownlint\.json$|^\.markdownlintignore$|^\.github/workflows/ci\.yml$)'
           if grep -Eq "$code_re" <<<"$changed"; then code=true; else code=false; fi
           if grep -Eq "$helper_re" <<<"$changed"; then helper=true; else helper=false; fi
@@ -185,6 +185,24 @@ jobs:
             go test -count=1 -v -run RealHelper ./internal/embed | tee test.log
           # A skipped test passes, so check that it ran.
           grep -q -- "--- PASS: TestRealHelperMatchesOllama" test.log
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      - name: Pack it in the Claude Desktop extension
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) platform=win32 ext=.exe ;;
+            macOS) platform=darwin ext="" ;;
+            *) platform=linux ext="" ;;
+          esac
+          CGO_ENABLED=0 go build -trimpath -o "dist/ucr${ext}" ./cmd/ucr
+          packaging/mcpb/pack.sh "dist/ucr${ext}" 0.0.0-ci "$platform" dist/ci.mcpb dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mcpb-${{ matrix.os }}
+          path: dist/ci.mcpb
+          retention-days: 7
 
   # The one required status check: it passes only when every job above passed.
   markdown:
