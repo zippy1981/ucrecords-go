@@ -2,8 +2,10 @@ name: ci
 
 # The one required check. It starts for every pull request and push to main, and it fails unless
 # every check that applies to the change passed:
-#   changes  always runs and says which parts of the tree changed (Go code, Markdown);
+#   changes  always runs and says which parts of the tree changed (Go code, the helper, Markdown);
 #   lint, test, build  run when Go code, the module files, the Makefile or this workflow changed;
+#   helper  builds ucr-embed (C++) and checks its vectors, when helper/, internal/embed or this
+#     workflow changed. It is the only job that needs a C++ compiler;
 #   markdown  runs when a Markdown file, the Markdown config or this workflow changed.
 # A check that does not apply is skipped, and the aggregator "ci" accepts a skip for it. A check that
 # applies must succeed. A cancelled or failed job fails "ci", with one exception: when the repository
@@ -33,6 +35,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      helper: ${{ steps.filter.outputs.helper }}
       markdown: ${{ steps.filter.outputs.markdown }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -54,12 +57,15 @@ jobs:
             changed=$(git ls-files)
           fi
           code_re='(\.go$|^go\.mod$|^go\.sum$|^Makefile$|^internal/|^\.github/workflows/ci\.yml$)'
+          helper_re='(^helper/|^internal/embed/|^\.github/workflows/ci\.yml$)'
           md_re='(\.md$|^\.markdownlint\.json$|^\.markdownlintignore$|^\.github/workflows/ci\.yml$)'
           if printf '%s\n' "$changed" | grep -Eq "$code_re"; then code=true; else code=false; fi
+          if printf '%s\n' "$changed" | grep -Eq "$helper_re"; then helper=true; else helper=false; fi
           if printf '%s\n' "$changed" | grep -Eq "$md_re"; then md=true; else md=false; fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "helper=$helper" >> "$GITHUB_OUTPUT"
           echo "markdown=$md" >> "$GITHUB_OUTPUT"
-          echo "code changed: $code; markdown changed: $md"
+          echo "code changed: $code; helper changed: $helper; markdown changed: $md"
 
   lint:
     needs: changes
@@ -137,6 +143,47 @@ jobs:
       - name: Cross-compile every release platform
         run: make dist VERSION=ci
 
+  helper:
+    needs: changes
+    if: needs.changes.outputs.helper == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # The model as Ollama serves it: the same bytes that made the stored vectors.
+      MODEL_SHA256: 970aa74c0a90ef7482477cf803618e776e173c007bf957f635f1015bfcfef0e6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Build ucr-embed
+        shell: bash
+        run: |
+          helper/ucr-embed/build.sh dist
+          ls -l dist
+          if [ "$RUNNER_OS" = Linux ]; then
+            file dist/ucr-embed | grep -q "statically linked" || { echo "not a static binary"; exit 1; }
+          fi
+      - name: Compare its vectors with Ollama's
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 -o model.gguf \
+            "https://registry.ollama.ai/v2/library/nomic-embed-text/blobs/sha256:${MODEL_SHA256}"
+          if command -v sha256sum > /dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
+          echo "${MODEL_SHA256}  model.gguf" | $sum -c -
+          ext=""
+          if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+          UCR_EMBED_TEST_HELPER="$PWD/dist/ucr-embed${ext}" UCR_EMBED_TEST_MODEL="$PWD/model.gguf" \
+            go test -count=1 -v -run RealHelper ./internal/embed | tee test.log
+          # A skipped test passes, so check that it ran.
+          grep -q -- "--- PASS: TestRealHelperMatchesOllama" test.log
+
   # The one required status check: it passes only when every job above passed.
   markdown:
     needs: changes
@@ -156,7 +203,7 @@ jobs:
 
   ci:
     if: always()
-    needs: [changes, lint, test, build, markdown]
+    needs: [changes, lint, test, build, helper, markdown]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -166,6 +213,8 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
+          HELPER: ${{ needs.changes.outputs.helper }}
+          HELPER_CHECK: ${{ needs.helper.result }}
           MARKDOWN: ${{ needs.changes.outputs.markdown }}
           LINT: ${{ needs.lint.result }}
           TEST: ${{ needs.test.result }}
@@ -190,8 +239,8 @@ jobs:
             fi
           fi
           GO_CHECKS="${LINT} ${TEST} ${BUILD}"
-          echo "changes: ${CHANGES}; code: ${CODE}; markdown: ${MARKDOWN}"
-          echo "go checks (lint, test, build): ${GO_CHECKS}; markdown: ${MD_CHECK}"
+          echo "changes: ${CHANGES}; code: ${CODE}; helper: ${HELPER}; markdown: ${MARKDOWN}"
+          echo "go checks (lint, test, build): ${GO_CHECKS}; helper: ${HELPER_CHECK}; markdown: ${MD_CHECK}"
           if [ "${CHANGES}" != success ]; then echo "the change check did not pass"; exit 1; fi
           # A check that applies must have succeeded; a check that does not apply may be skipped.
           check() {
@@ -204,5 +253,6 @@ jobs:
             fi
           }
           for r in ${GO_CHECKS}; do check "${CODE}" "$r" "go check"; done
+          check "${HELPER}" "${HELPER_CHECK}" "helper"
           check "${MARKDOWN}" "${MD_CHECK}" "markdown"
           echo "every check that applies passed"

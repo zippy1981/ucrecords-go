@@ -23,6 +23,7 @@ internal/search/      passage ranking (keyword, vector, hybrid), page search, ou
 internal/report/      meeting report rows, summary, output formats
 internal/store/       read-only open and table checks
 internal/embed/       query embedding: the ucr-embed helper, or Ollama
+helper/ucr-embed/     the helper, in C++ on llama.cpp; built by its build.sh, not by go build
 internal/ollama/      query embedding through a local Ollama server
 internal/storetest/   synthetic test database; schema.sql is copied from union-county-records
 ```
