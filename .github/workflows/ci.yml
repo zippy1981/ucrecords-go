@@ -59,12 +59,14 @@ jobs:
           code_re='(\.go$|^go\.mod$|^go\.sum$|^Makefile$|^internal/|^\.github/workflows/ci\.yml$)'
           helper_re='(^helper/|^internal/embed/|^\.github/workflows/ci\.yml$)'
           md_re='(\.md$|^\.markdownlint\.json$|^\.markdownlintignore$|^\.github/workflows/ci\.yml$)'
-          if printf '%s\n' "$changed" | grep -Eq "$code_re"; then code=true; else code=false; fi
-          if printf '%s\n' "$changed" | grep -Eq "$helper_re"; then helper=true; else helper=false; fi
-          if printf '%s\n' "$changed" | grep -Eq "$md_re"; then md=true; else md=false; fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "helper=$helper" >> "$GITHUB_OUTPUT"
-          echo "markdown=$md" >> "$GITHUB_OUTPUT"
+          if grep -Eq "$code_re" <<<"$changed"; then code=true; else code=false; fi
+          if grep -Eq "$helper_re" <<<"$changed"; then helper=true; else helper=false; fi
+          if grep -Eq "$md_re" <<<"$changed"; then md=true; else md=false; fi
+          {
+            echo "code=$code"
+            echo "helper=$helper"
+            echo "markdown=$md"
+          } >> "$GITHUB_OUTPUT"
           echo "code changed: $code; helper changed: $helper; markdown changed: $md"
 
   lint:
@@ -168,7 +170,7 @@ jobs:
           helper/ucr-embed/build.sh dist
           ls -l dist
           if [ "$RUNNER_OS" = Linux ]; then
-            file dist/ucr-embed | grep -q "statically linked" || { echo "not a static binary"; exit 1; }
+            grep -q "statically linked" <<<"$(file dist/ucr-embed)" || { echo "not a static binary"; exit 1; }
           fi
       - name: Compare its vectors with Ollama's
         shell: bash
